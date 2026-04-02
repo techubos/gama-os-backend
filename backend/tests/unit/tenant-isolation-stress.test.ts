@@ -74,7 +74,8 @@ describe('Tenant Isolation Stress Tests', () => {
         const listData = await listRes.json();
 
         // Verify the created client is in the list
-        const clientIds = listData.data?.items?.map((c: any) => c.id) || [];
+        // Response structure: { success, data: { data: [...], pagination: {...} } }
+        const clientIds = listData.data?.data?.map((c: any) => c.id) || [];
         expect(clientIds).toContain(clientId);
 
         // 3. Concurrent cross-store queries - try to access with no token
@@ -110,7 +111,7 @@ describe('Tenant Isolation Stress Tests', () => {
         });
         expect(osListRes.status).toBe(200);
         const osListData = await osListRes.json();
-        const osIds = osListData.data?.items?.map((o: any) => o.id) || [];
+        const osIds = osListData.data?.data?.map((o: any) => o.id) || [];
         expect(osIds).toContain(osId);
 
         console.log(`Tenant isolation verified: ${osId} only visible in store ${storeIdA}`);
