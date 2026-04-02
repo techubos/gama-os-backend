@@ -720,25 +720,51 @@ export const ServiceOrderService = {
                 throw new AppError('Payment exceeds the total amount', 400, 'OVERPAYMENT');
             }
 
-            const createdPayment = await tx.payment.create({
-                data: {
-                    storeId,
-                    serviceOrderId: id,
-                    amount: input.amount,
-                    method: input.method,
-                    feePercentage: feePercentage || null,
-                    feeAmount: feeAmount || null,
-                    netAmount,
-                    installments: input.installments,
-                    reference: input.reference || null,
-                    notes: input.notes || null,
-                    receivedBy: userId,
-                    idempotencyKey: input.idempotencyKey || null,
-                    machineId: machineSnapshot?.id || null,
-                    machineNameSnapshot: machineSnapshot?.name || null,
-                    operatorSnapshot: machineSnapshot?.operator || null,
-                },
-            });
+            let createdPayment;
+            try {
+                createdPayment = await tx.payment.create({
+                    data: {
+                        storeId,
+                        serviceOrderId: id,
+                        amount: input.amount,
+                        method: input.method,
+                        feePercentage: feePercentage || null,
+                        feeAmount: feeAmount || null,
+                        netAmount,
+                        installments: input.installments,
+                        reference: input.reference || null,
+                        notes: input.notes || null,
+                        receivedBy: userId,
+                        idempotencyKey: input.idempotencyKey || null,
+                        machineId: machineSnapshot?.id || null,
+                        machineNameSnapshot: machineSnapshot?.name || null,
+                        operatorSnapshot: machineSnapshot?.operator || null,
+                    },
+                });
+            } catch (error: any) {
+                // Handle race condition: another request created the payment with same idempotencyKey
+                // This can happen when two concurrent requests try to create the same idempotent payment
+                if (error?.code === 'P2002') {
+                    logger.info('Concurrent idempotent payment detected, returning existing', {
+                        storeId, osId: id, idempotencyKey: input.idempotencyKey
+                    });
+                    const existingPayment = await tx.payment.findFirst({
+                        where: { storeId, idempotencyKey: input.idempotencyKey }
+                    });
+                    if (existingPayment) {
+                        // Recalculate actualPaidAmount for consistency
+                        const paidAgg = await tx.payment.aggregate({
+                            where: { serviceOrderId: id, storeId },
+                            _sum: { amount: true }
+                        });
+                        const recoveredPaidAmount = paidAgg._sum.amount ?? 0;
+                        const recoveredPaymentStatus: 'PENDING' | 'PAID' | 'PARTIAL' =
+                            recoveredPaidAmount >= order.totalAmount ? 'PAID' : 'PARTIAL';
+                        return { createdPayment: existingPayment, order, actualPaidAmount: recoveredPaidAmount, paymentStatus: recoveredPaymentStatus };
+                    }
+                }
+                throw error;
+            }
 
             const paymentStatus: 'PENDING' | 'PAID' | 'PARTIAL' =
                 actualPaidAmount >= order.totalAmount ? 'PAID' : 'PARTIAL';
