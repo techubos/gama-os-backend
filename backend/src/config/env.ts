@@ -1,0 +1,32 @@
+import dotenv from 'dotenv';
+import path from 'path';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+
+console.log('[DEBUG] Loading environment from:', path.resolve(process.cwd(), '.env'));
+
+export const env = {
+    NODE_ENV: process.env.NODE_ENV || 'development',
+    PORT: parseInt(process.env.PORT || '3001', 10),
+    DATABASE_URL: process.env.DATABASE_URL || '',
+    REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
+    JWT_SECRET: process.env.JWT_SECRET || '',
+    JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET || '',
+    JWT_ACCESS_EXPIRY: process.env.JWT_ACCESS_EXPIRY || '15m',
+    // ⚠️ SECURITY: Reduzido de 7d para 24h conforme plano de hardening
+    JWT_REFRESH_EXPIRY: process.env.JWT_REFRESH_EXPIRY || '24h',
+    CORS_ORIGINS: process.env.CORS_ORIGINS?.split(',') || ['http://localhost:3000'],
+    BCRYPT_ROUNDS: parseInt(process.env.BCRYPT_ROUNDS || '12', 10),
+    LOG_LEVEL: process.env.LOG_LEVEL || 'info',
+    FORCE_SECURE_COOKIES: process.env.FORCE_SECURE_COOKIES === 'true',
+    SENTRY_DSN: process.env.SENTRY_DSN || '',
+} as const;
+
+// Validação de variáveis obrigatórias
+const requiredEnvVars = ['DATABASE_URL', 'JWT_SECRET', 'JWT_REFRESH_SECRET'] as const;
+
+for (const varName of requiredEnvVars) {
+    if (!env[varName]) {
+        throw new Error(`Missing required environment variable: ${varName}`);
+    }
+}
