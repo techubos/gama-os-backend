@@ -1,0 +1,1881 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================
+// ENUMS
+// ============================
+enum PlanType {
+  BASIC
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  OWNER
+  MANAGER
+  TECHNICIAN
+  CASHIER
+  SELLER
+  TECHNICIAN_SELLER
+  STOCKIST
+  VIEWER
+  FINANCIAL
+  DEV
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum OSStatus {
+  OPEN
+  IN_ANALYSIS
+  WAITING_APPROVAL
+  IN_REPAIR
+  WAITING_PART
+  QUALITY_CHECK
+  WAITING_PICKUP
+  DELIVERED
+  CANCELLED
+}
+
+enum OSPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+  EXPRESS
+}
+
+
+enum PaymentMethod {
+  CASH
+  PIX
+  CREDIT_CARD
+  DEBIT_CARD
+  BANK_TRANSFER
+  INSTALLMENT
+  VOUCHER
+  INTERNAL_CREDIT
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  PARTIAL
+  REFUNDED
+  CANCELLED
+}
+
+// ============================
+// MULTI-TENANCY
+// ============================
+model Store {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  cnpj      String?
+  phone     String?
+  address   Json?
+  settings  Json?    @default("{}")
+  plan      PlanType @default(BASIC)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Link Bio Configuration
+  linkBioConfig Json? @default("{\"links\":[],\"theme\":\"classico\",\"social\":{\"whatsapp\":\"\",\"instagram\":\"\",\"facebook\":\"\",\"email\":\"\"},\"enabled\":false}")
+
+  users            User[]
+  auditLogs        AuditLog[]
+  clients          Client[]
+  serviceOrders    ServiceOrder[]
+  osSequences      OSSequence[]
+  saleSequences    SaleSequence[]
+  sales            Sale[]
+  cashRegisters    CashRegister[]
+  products         Product[]
+  financialPeriods FinancialPeriod[]
+  cardMachines     CardMachine[]
+  bankAccounts     BankAccount[]
+  costCenters      CostCenter[]
+  txCategories     TransactionCategory[]
+  transactions     FinancialTransaction[]
+
+  commissionRules       CommissionRule[]
+  commissions           Commission[]
+  commissionAdjustments CommissionAdjustment[]
+  goals                 Goal[]
+  teams                 Team[]
+
+  warranties     Warranty[]
+  warrantyClaims WarrantyClaim[]
+  quotes         Quote[]
+  tasks          Task[]
+  quoteSequences QuoteSequence[]
+  taskSequences  TaskSequence[]
+  quoteScenarios QuoteScenario[] @relation("StoreToQuoteScenario")
+  quoteItems     QuoteItem[]     @relation("StoreToQuoteItem")
+
+  printConfigs       PrintConfig[]
+  savedReports       SavedReport[]
+  reportAlerts       ReportAlert[]
+  scheduledReports   ScheduledReport[]
+  storeDailyMetrics  StoreDailyMetric[]
+  dashboardSnapshots DashboardSnapshot[]
+  monthlySnapshots   MonthlySnapshot[]
+  refreshTokens      RefreshToken[]
+  statusHistories    StatusHistory[]
+  osPhotos           OSPhoto[]
+  serviceItems       ServiceItem[]
+  payments           Payment[]           @relation("StoreToPayment")
+  interactions       ClientInteraction[]
+  deviceUnits        DeviceUnit[]
+  devicePurchases    DevicePurchase[]
+  deviceTradeIns     DeviceTradeIn[]
+  deviceDemands      DeviceDemand[]
+  storeConsents      StoreConsent[]
+}
+
+// ============================
+// CONFIGURAÇÕES DE IMPRESSÃO
+// ============================
+
+// ============================
+// LGPD: CONSENTIMENTO
+// ============================
+model StoreConsent {
+  id        String   @id @default(cuid())
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id])
+
+  // Tipo de consentimento
+  consentType ConsentType
+
+  // Status: se o consentimento foi concedido
+  granted   Boolean  @default(false)
+
+  // Data em que o consentimento foi dado (ou removido)
+  grantedAt DateTime?
+  revokedAt DateTime?
+
+  // IP e user agent no momento do consentimento (para rastreabilidade)
+  ipAddress String?
+  userAgent String?
+
+  // Versão dos termos aceitos
+  termsVersion String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([storeId, consentType])
+  @@index([storeId])
+}
+
+enum ConsentType {
+  // Consentimento para comunicações de marketing
+  MARKETING
+  // Consentimento para tratamento de dados pessoais
+  DATA_PROCESSING
+  // Consentimento para comunicações via WhatsApp
+  WHATSAPP
+  // Termos e condições de uso
+  TERMS
+}
+
+model PrintConfig {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  docType String // 'os_entrada', 'garantia', etc.
+  model   String @default("classic") // 'classic', 'modern', 'compact'
+  format  String @default("A4") // 'A4', 'A5', '80mm', '52mm'
+
+  showQRCode   Boolean @default(true)
+  includeTerms Boolean @default(true)
+  terms        String? @db.Text
+
+  // Configurações globais (podem ser migradas para cá ou lidas da Store)
+  name      String?
+  logoUrl   String?
+  whatsapp  String?
+  instagram String?
+  email     String?
+  address   String?
+  cnpj      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([storeId, docType])
+  @@index([storeId])
+}
+
+// ============================
+// USUÁRIOS E AUTH
+// ============================
+model User {
+  id           String   @id @default(cuid())
+  storeId      String
+  store        Store    @relation(fields: [storeId], references: [id])
+  name         String
+  email        String
+  passwordHash String
+  role         UserRole
+  permissions  Json     @default("[]")
+  isActive     Boolean  @default(true)
+
+  // Novos Campos (Fase 4)
+  cpf         String?
+  phone       String?
+  hiringDate  DateTime?
+  photo       String?
+  baseSalary  Int? // centavos
+  maxDiscount Decimal?  @db.Decimal(5, 2) // %
+
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // ⚠️ LGPD: Soft delete com timestamp para "Direito ao Esquecimento"
+  // Nunca deletar usuário — apenas marcar deletedAt
+  deletedAt DateTime?
+
+  refreshTokens  RefreshToken[]
+  auditLogs      AuditLog[]
+  assignedOrders ServiceOrder[] @relation("TechnicianOrders")
+
+  commissionRules        CommissionRule[]
+  commissions            Commission[]
+  commissionAdjustments  CommissionAdjustment[]
+  goals                  Goal[]
+  teamMembers            TeamMember[]
+  sales                  Sale[]
+  salesRelatedWarranties Warranty[]             @relation("UserToWarranty")
+  devicePurchases        DevicePurchase[]
+  deviceDemands          DeviceDemand[]
+
+  warrantiesClaimed  WarrantyClaim[]     @relation("TechnicianClaims")
+  assignedTasks      Task[]              @relation("AssignedTasks")
+  quotes             Quote[]
+  savedReports       SavedReport[]
+  reportAlerts       ReportAlert[]
+  scheduledReports   ScheduledReport[]
+  suggestions        Suggestion[]
+  suggestionComments SuggestionComment[]
+  interactions       ClientInteraction[]
+
+  @@unique([email, storeId])
+  @@index([storeId])
+  // ⚠️ Performance: para listar usuários ativos (não deletados)
+  @@index([storeId, isActive, deletedAt])
+  // ⚠️ Performance: para filtrar por role dentro da loja
+  @@index([storeId, role, isActive])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id])
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  isRevoked Boolean  @default(false)
+
+  @@index([userId])
+  @@index([storeId])
+}
+
+// ============================
+// CLIENTES
+// ============================
+model Client {
+  id           String    @id @default(cuid())
+  storeId      String
+  store        Store     @relation(fields: [storeId], references: [id])
+  name         String
+  email        String?
+  phone        String?
+  phone2       String?
+  cpfCnpj      String?
+  birthDate    DateTime?
+  // Endereço
+  zipCode      String?
+  street       String?
+  number       String?
+  complement   String?
+  neighborhood String?
+  city         String?
+  state        String?
+  // Dados extras
+  notes        String?
+  source       String? // indicação, google, instagram...
+  isActive     Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Saúde do Cliente (CRM)
+  healthScore      Int       @default(0) // Score 0-100
+  healthStatus     String    @default("new") // new, healthy, attention, critical
+  lastActivityAt   DateTime? // Última atividade relevante
+  inactiveSince    DateTime? // Quando ficou inativo
+  inactiveLevel    String    @default("none") // none, inactive, very_inactive
+  reactivatedAt    DateTime?
+  reactivatedBy    String?
+  reactivationNote String?
+
+  // Portal do Cliente (Garantias) - token para acesso público
+  portalToken String?
+
+  // ⚠️ LGPD: Soft delete com timestamp para "Direito ao Esquecimento"
+  // Nunca deletar cliente — apenas marcar deletedAt
+  deletedAt DateTime?
+
+  serviceOrders  ServiceOrder[]
+  sales          Sale[]
+  warranties     Warranty[]
+  quotes         Quote[]
+  tasks          Task[]
+  interactions   ClientInteraction[]
+  deviceTradeIns DeviceTradeIn[]
+  deviceDemands  DeviceDemand[]
+
+  @@index([storeId])
+  @@index([storeId, name])
+  @@index([storeId, phone])
+  @@index([storeId, cpfCnpj])
+  @@index([storeId, email])
+  @@index([storeId, createdAt])
+  // ⚠️ Performance: para listar clientes ativos (não deletados)
+  @@index([storeId, isActive, deletedAt])
+  // ⚠️ Performance: para filtrar por status de saúde
+  @@index([storeId, healthStatus])
+}
+
+// ============================
+// INTERAÇÕES E NOTAS DO CLIENTE (CRM)
+// ============================
+model ClientInteraction {
+  id       String @id @default(cuid())
+  storeId  String
+  store    Store  @relation(fields: [storeId], references: [id])
+  clientId String
+  client   Client @relation(fields: [clientId], references: [id])
+  userId   String // Autor da nota
+  author   User   @relation(fields: [userId], references: [id])
+
+  type    String // 'NOTE', 'CALL', 'MEETING', 'WHATSAPP'
+  content String // Texto da interação
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId])
+  @@index([clientId])
+  @@index([storeId, clientId])
+}
+
+// ============================
+// SEQUÊNCIA DE OS POR LOJA
+// ============================
+model OSSequence {
+  id         String @id @default(cuid())
+  storeId    String @unique
+  store      Store  @relation(fields: [storeId], references: [id])
+  lastNumber Int    @default(0)
+}
+
+// ============================
+// SEQUÊNCIA DE VENDA PDV POR LOJA
+// ============================
+model SaleSequence {
+  id         String @id @default(cuid())
+  storeId    String @unique
+  store      Store  @relation(fields: [storeId], references: [id])
+  lastNumber Int    @default(0)
+}
+
+// ============================
+// ORDENS DE SERVIÇO
+// ============================
+model ServiceOrder {
+  id           String  @id @default(cuid())
+  storeId      String
+  store        Store   @relation(fields: [storeId], references: [id])
+  clientId     String
+  client       Client  @relation(fields: [clientId], references: [id])
+  technicianId String?
+  technician   User?   @relation("TechnicianOrders", fields: [technicianId], references: [id])
+
+  // Numeração automática por loja
+  osNumber Int
+
+  // Status
+  status   OSStatus   @default(OPEN)
+  priority OSPriority @default(NORMAL)
+
+  // Aparelho
+  deviceBrand     String?
+  deviceModel     String?
+  deviceImei      String?
+  deviceColor     String?
+  deviceStorage   String?
+  devicePassword  Boolean @default(false)
+  deviceCondition String? // "Bom estado", "Com amassados"...
+
+  // Defeito / Serviço
+  reportedIssue String? // Defeito relatado pelo cliente
+  diagnosis     String? // Diagnóstico técnico
+  solution      String? // Solução aplicada
+
+  // Novos campos (Fase OS)
+  deviceSerialNumber String?
+  accessories        Json?   @default("[]")
+  unlockPattern      String? // Padrão de desbloqueio (encriptado)
+
+  // Checklist de recebimento (JSON)
+  checklist Json? @default("[]")
+
+  // Valores (TUDO EM CENTAVOS)
+  laborCost      Int @default(0) // Mão de obra em centavos
+  partsCost      Int @default(0) // Custo de peças em centavos
+  discount       Int @default(0) // Desconto em centavos
+  additionalCost Int @default(0) // Custos adicionais em centavos
+  totalAmount    Int @default(0) // Total em centavos
+  paidAmount     Int @default(0) // Valor pago em centavos
+
+  // Pagamento
+  paymentStatus PaymentStatus @default(PENDING)
+
+  // Garantia
+  warrantyDays Int @default(90)
+
+  // Portal público
+  publicToken String? @unique @default(cuid())
+
+  // CRM - Funil Comercial
+  rejectionReason String? // Motivo de perda (taxonomia unificada)
+  approvedAt      DateTime? // Data do Ganho Comercial
+  lostAt          DateTime? // Data da Perda Real
+  lastContactAt   DateTime? @default(now()) // Último contato/interação comercial
+
+  // Notas internas
+  internalNotes String?
+
+  // Datas
+  estimatedDate DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  deliveredAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relações
+  statusHistory StatusHistory[]
+  payments      Payment[]
+  warranties    Warranty[]
+  tasks         Task[]
+  originQuoteId String?         @unique
+  originQuote   Quote?          @relation("QuoteToOS", fields: [originQuoteId], references: [id])
+  photos        OSPhoto[]
+  serviceItems  ServiceItem[]
+
+  @@unique([storeId, osNumber])
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([storeId, status, createdAt])
+  @@index([storeId, clientId])
+  @@index([storeId, technicianId])
+  @@index([storeId, technicianId, status])
+  @@index([storeId, createdAt])
+  @@index([storeId, paymentStatus])
+  @@index([publicToken])
+  // ⚠️ Performance: para queries de métricas operacionais por técnico
+  @@index([storeId, estimatedDate])
+}
+
+// ============================
+// HISTÓRICO DE STATUS
+// ============================
+model StatusHistory {
+  id             String       @id @default(cuid())
+  storeId        String
+  store          Store        @relation(fields: [storeId], references: [id])
+  serviceOrderId String
+  serviceOrder   ServiceOrder @relation(fields: [serviceOrderId], references: [id])
+  fromStatus     OSStatus?
+  toStatus       OSStatus
+  changedBy      String? // userId
+  notes          String?
+  createdAt      DateTime     @default(now())
+
+  @@index([serviceOrderId])
+  @@index([storeId])
+}
+
+// ============================
+// FOTOS DA OS
+// ============================
+model OSPhoto {
+  id             String       @id @default(cuid())
+  storeId        String
+  store          Store        @relation(fields: [storeId], references: [id])
+  serviceOrderId String
+  serviceOrder   ServiceOrder @relation(fields: [serviceOrderId], references: [id])
+  phase          String       @default("BEFORE") // BEFORE, DURING, AFTER
+  filename       String
+  originalName   String
+  mimeType       String
+  sizeBytes      Int
+  url            String
+  uploadedBy     String? // userId ou null se via QR público
+  uploadToken    String? // Token usado para upload via QR
+  createdAt      DateTime     @default(now())
+
+  @@index([serviceOrderId])
+  @@index([serviceOrderId, phase])
+  @@index([storeId])
+}
+
+// ============================
+// ITENS DE SERVIÇO DA OS
+// ============================
+model ServiceItem {
+  id             String       @id @default(cuid())
+  storeId        String
+  store          Store        @relation(fields: [storeId], references: [id])
+  serviceOrderId String
+  serviceOrder   ServiceOrder @relation(fields: [serviceOrderId], references: [id])
+  name           String
+  price          Int          @default(0) // centavos (valor cobrado)
+  costPrice      Int          @default(0) // centavos (custo real da peça/serviço)
+  warrantyDays   Int          @default(0)
+  productId      String? // Link opcional ao produto do estoque
+  quantity       Int          @default(1)
+  createdAt      DateTime     @default(now())
+
+  @@index([serviceOrderId])
+  @@index([storeId])
+}
+
+// ============================
+// PAGAMENTOS
+// ============================
+model Payment {
+  id             String       @id @default(cuid())
+  storeId        String
+  store          Store        @relation("StoreToPayment", fields: [storeId], references: [id])
+  serviceOrderId String
+  serviceOrder   ServiceOrder @relation(fields: [serviceOrderId], references: [id])
+
+  // Valores em centavos
+  amount Int // Valor pago em centavos
+  method PaymentMethod
+
+  // ============================
+  // Dados de Máquina de Cartão (rastreabilidade)
+  // ============================
+  machineId String?
+  machine   CardMachine? @relation("PaymentToCardMachine", fields: [machineId], references: [id])
+
+  // Snapshots para contexto histórico
+  machineNameSnapshot String?
+  operatorSnapshot    String?
+
+  // Taxas (calculadas no backend)
+  feePercentage Decimal? @db.Decimal(5, 4) // Ex: 0.0349 = 3.49%
+  feeAmount     Int? // Taxa em centavos
+  netAmount     Int? // Valor líquido em centavos
+
+  // Parcelamento
+  installments Int @default(1)
+
+  // Referência
+  reference  String? // Nº transação, comprovante, etc.
+  notes      String?
+  receivedBy String? // userId que recebeu
+
+  // Idempotência: previne duplicação por retry/clique duplo
+  idempotencyKey String?
+
+  createdAt DateTime @default(now())
+
+  @@index([serviceOrderId])
+  @@index([storeId])
+  @@index([machineId])
+  @@unique([storeId, idempotencyKey])
+  // ⚠️ Performance: para queries financeiras por período
+  @@index([storeId, createdAt])
+  // ⚠️ Performance: para filtrar por método de pagamento
+  @@index([storeId, method])
+}
+
+// ============================
+// LOG DE AUDITORIA (IMUTÁVEL)
+// ============================
+model AuditLog {
+  id                   String    @id @default(cuid())
+  storeId              String
+  store                Store     @relation(fields: [storeId], references: [id])
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id])
+  action               String
+  module               String
+  recordId             String?
+  recordType           String?
+  previousData         Json?
+  newData              Json?
+  ipAddress            String?
+  userAgent            String?
+  financialImpactCents Int?
+  riskLevel            RiskLevel @default(LOW)
+  metadata             Json?
+  createdAt            DateTime  @default(now())
+
+  // NUNCA deletar ou atualizar. Append-only.
+  @@index([storeId])
+  @@index([storeId, userId])
+  @@index([storeId, module])
+  @@index([storeId, createdAt])
+  @@index([storeId, riskLevel])
+}
+
+// ============================
+// ENUMS DE SEGURANÇA
+// ============================
+enum SecurityEventType {
+  AUTH_FAILURE
+  TOKEN_REPLAY_SUSPECTED
+  UNSAFE_PRISMA_ACCESS
+  BRUTE_FORCE_DETECTED
+  CROSS_TENANT_ACCESS
+}
+
+model SecurityEvent {
+  id         String            @id @default(cuid())
+  eventType  SecurityEventType
+  emailHash  String?           // SHA256 truncado — não armazena email em claro
+  userId     String?           // Pode ser null para falhas de auth (usuário não existe)
+  storeId    String?           // Pode ser null para falhas de auth (loja não identificada)
+  storeSlug  String?
+  tokenHash  String?           // Hash do token envolvido (para replay)
+  reason     String?
+  ipAddress  String?
+  userAgent  String?
+  metadata   Json?
+  createdAt  DateTime          @default(now())
+
+  // Security events são append-only — nunca deletar
+  @@index([eventType])
+  @@index([emailHash])
+  @@index([ipAddress])
+  @@index([createdAt])
+  @@index([userId])
+}
+
+// ============================
+// ENUMS DE ESTOQUE E PDV
+// ============================
+enum SaleType {
+  PDV
+  DEVICE
+  MIXED
+}
+
+enum SaleStatus {
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+enum DeviceDemandStatus {
+  OPEN
+  ORDERED
+  ARRIVED
+  CLOSED
+  CANCELLED
+}
+
+enum StockMoveType {
+  ENTRY
+  EXIT
+  SALE
+  OS
+  WARRANTY_CLAIM
+  ADJUSTMENT
+}
+
+enum CashStatus {
+  OPEN
+  CLOSED
+  REOPENED
+}
+
+enum MovementType {
+  IN
+  OUT
+  TRANSFER
+  WITHDRAWAL
+}
+
+enum MovementStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum DeviceUnitStatus {
+  AVAILABLE
+  RESERVED
+  SOLD
+  TRADE_IN
+  ON_DEMAND
+  RETURNED
+}
+
+enum DeviceCondition {
+  NEW
+  EXCELLENT
+  GOOD
+  FAIR
+  POOR
+}
+
+// ============================
+// PDV E VENDAS
+// ============================
+model Sale {
+  id             String     @id @default(cuid())
+  storeId        String
+  store          Store      @relation(fields: [storeId], references: [id])
+  number         Int
+  clientId       String?
+  client         Client?    @relation(fields: [clientId], references: [id])
+  sellerId       String
+  type           SaleType   @default(PDV)
+  items          Json
+  grossAmount    Int        @default(0) // centavos
+  discount       Int        @default(0) // centavos
+  netAmount      Int        @default(0) // centavos
+  costAmount     Int        @default(0) // centavos
+  status         SaleStatus @default(COMPLETED)
+  notes          String?
+  tradeIn        Json?
+  idempotencyKey String?    // Para prevenir double-processing
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  seller         User            @relation(fields: [sellerId], references: [id])
+  warranties     Warranty[]
+  deviceTradeIns DeviceTradeIn[]
+
+  @@unique([storeId, number])
+  @@unique([storeId, idempotencyKey])
+  @@index([storeId])
+  @@index([storeId, sellerId])
+  @@index([storeId, createdAt])
+  @@index([storeId, status])
+  @@index([storeId, clientId])
+  @@index([storeId, status, createdAt])
+}
+
+// ============================
+// CAIXA
+// ============================
+model CashRegister {
+  id             String     @id @default(cuid())
+  storeId        String
+  store          Store      @relation(fields: [storeId], references: [id])
+  operatorId     String
+  openingBalance Int        @default(0) // centavos
+  openingNote    String?
+  closingBalance Int? // centavos
+  countedBalance Int? // centavos
+  difference     Int? // centavos
+  differenceNote String?
+  status         CashStatus @default(OPEN)
+  openedAt       DateTime   @default(now())
+  closedAt       DateTime?
+  reopenedAt     DateTime?
+  reopenReason   String?
+  summary        Json?
+
+  movements CashMovement[]
+
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([storeId, operatorId])
+  @@index([storeId, openedAt])
+}
+
+model CashMovement {
+  id             String         @id @default(cuid())
+  storeId        String
+  cashRegisterId String
+  cashRegister   CashRegister   @relation(fields: [cashRegisterId], references: [id])
+  type           MovementType
+  status         MovementStatus @default(ACTIVE)
+  amount         Int            @default(0) // centavos
+  method         PaymentMethod?
+  reason         String
+  referenceId    String?
+  operatorId     String
+  createdAt      DateTime       @default(now())
+
+  @@index([cashRegisterId])
+  @@index([storeId])
+  // ⚠️ Performance: para queries de fluxo de caixa por período e tipo
+  @@index([storeId, type, createdAt])
+  @@index([storeId, createdAt])
+}
+
+// ============================
+// ESTOQUE E PRODUTOS
+// ============================
+model Product {
+  id            String   @id @default(cuid())
+  storeId       String
+  store         Store    @relation(fields: [storeId], references: [id])
+  name          String
+  brand         String?
+  category      String
+  sku           String?
+  barcode       String?
+  description   String?
+  photos        Json     @default("[]")
+  costPrice     Int      @default(0) // centavos
+  salePrice     Int      @default(0) // centavos
+  stock         Int      @default(0)
+  minStock      Int      @default(0)
+  location      String?
+  supplierId    String?
+  warrantyDays  Int      @default(0)
+  isSerialized  Boolean  @default(false)
+  sellInPdv     Boolean  @default(true)
+  useInOs       Boolean  @default(true)
+  showOnline    Boolean  @default(false)
+  allowNegative Boolean  @default(false)
+  isOnDemand    Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  movements   StockMovement[]
+  warranties  Warranty[]
+  quoteItems  QuoteItem[]
+  deviceUnits DeviceUnit[]
+
+  @@index([storeId])
+  @@index([storeId, category])
+  @@index([storeId, stock])
+  @@index([storeId, barcode])
+  @@index([storeId, sku])
+  @@index([storeId, name])
+}
+
+// ============================
+// APARELHOS SERIALIZADOS (IMEI)
+// ============================
+model DeviceUnit {
+  id        String   @id @default(cuid())
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id])
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id])
+
+  brand        String
+  model        String
+  color        String?
+  storage      String?
+  imei         String?
+  serialNumber String?
+  photos       Json             @default("[]")
+
+  condition DeviceCondition  @default(GOOD)
+  status    DeviceUnitStatus @default(AVAILABLE)
+
+  costPrice Int @default(0) // centavos
+  salePrice Int @default(0) // centavos
+
+  supplierId String?
+  notes      String?
+
+  acquiredAt DateTime  @default(now())
+  soldAt     DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  purchases DevicePurchase[]
+  tradeIns  DeviceTradeIn[]
+
+  @@unique([storeId, imei])
+  @@unique([storeId, serialNumber])
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([storeId, createdAt])
+  @@index([storeId, brand])
+  @@index([storeId, model])
+  @@index([storeId, imei])
+  @@index([storeId, serialNumber])
+}
+
+// ============================
+// COMPRA DE APARELHO (ENTRADA)
+// ============================
+model DevicePurchase {
+  id           String     @id @default(cuid())
+  storeId      String
+  store        Store      @relation(fields: [storeId], references: [id])
+  deviceUnitId String
+  deviceUnit   DeviceUnit @relation(fields: [deviceUnitId], references: [id])
+
+  sellerName        String
+  sellerCpf         String
+  paidAmount        Int     @default(0) // centavos
+  expectedSalePrice Int     @default(0) // centavos
+  notes             String?
+
+  createdById String
+  createdBy   User   @relation(fields: [createdById], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId])
+  @@index([storeId, createdAt])
+}
+
+// ============================
+// TROCA DIRETA / TRADE-IN
+// ============================
+model DeviceTradeIn {
+  id           String     @id @default(cuid())
+  storeId      String
+  store        Store      @relation(fields: [storeId], references: [id])
+  deviceUnitId String
+  deviceUnit   DeviceUnit @relation(fields: [deviceUnitId], references: [id])
+
+  clientId String?
+  client   Client? @relation(fields: [clientId], references: [id])
+  saleId   String?
+  sale     Sale?   @relation(fields: [saleId], references: [id])
+
+  creditValue Int     @default(0) // centavos
+  notes       String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId])
+  @@index([storeId, createdAt])
+  @@index([storeId, saleId])
+}
+
+// ============================
+// VENDA SOB DEMANDA
+// ============================
+model DeviceDemand {
+  id           String             @id @default(cuid())
+  storeId      String
+  store        Store              @relation(fields: [storeId], references: [id])
+  clientId     String?
+  client       Client?            @relation(fields: [clientId], references: [id])
+  createdById  String
+  createdBy    User               @relation(fields: [createdById], references: [id])
+
+  brand        String
+  model        String
+  color        String?
+  storage      String?
+  desiredPrice Int?               // centavos
+  maxPrice     Int?               // centavos
+  notes        String?
+  status       DeviceDemandStatus @default(OPEN)
+
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([storeId, createdAt])
+}
+
+model StockMovement {
+  id          String        @id @default(cuid())
+  storeId     String
+  productId   String
+  product     Product       @relation(fields: [productId], references: [id])
+  type        StockMoveType
+  quantity    Int
+  costPrice   Int? // centavos
+  referenceId String?
+  reason      String?
+  operatorId  String
+  createdAt   DateTime      @default(now())
+
+  @@index([productId])
+  @@index([storeId])
+}
+
+// ============================
+// MÁQUINAS DE CARTÃO
+// ============================
+model CardMachine {
+  id              String   @id @default(cuid())
+  storeId         String
+  store           Store    @relation(fields: [storeId], references: [id])
+  name            String
+  operator        String
+  maxInstallments Int      @default(12)
+  hasAutoAdvance  Boolean  @default(false)
+  receiveDays     Int      @default(30)
+  debitFee        Decimal  @db.Decimal(6, 4)
+  credit1xFee     Decimal  @db.Decimal(6, 4)
+  installmentFees Json
+  advanceFee      Decimal  @default(0) @db.Decimal(6, 4)
+  fixedFee        Int      @default(0) // centavos
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // ============================
+  // Relações inversas para rastreabilidade
+  // ============================
+  payments              Payment[]              @relation("PaymentToCardMachine")
+  financialTransactions FinancialTransaction[] @relation("FinancialTransactionToCardMachine")
+
+  @@index([storeId])
+}
+
+// ============================
+// FINANCEIRO
+// ============================
+enum AccountType {
+  CASH
+  BANK
+  CREDIT_CARD
+  RESERVE
+}
+
+model BankAccount {
+  id        String      @id @default(cuid())
+  storeId   String
+  store     Store       @relation(fields: [storeId], references: [id])
+  name      String
+  type      AccountType @default(BANK)
+  balance   Int         @default(0) // centavos
+  isActive  Boolean     @default(true)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  transactions FinancialTransaction[]
+
+  @@index([storeId])
+}
+
+model CostCenter {
+  id          String   @id @default(cuid())
+  storeId     String
+  store       Store    @relation(fields: [storeId], references: [id])
+  name        String
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  transactions FinancialTransaction[]
+
+  @@index([storeId])
+}
+
+model TransactionCategory {
+  id        String          @id @default(cuid())
+  storeId   String
+  store     Store           @relation(fields: [storeId], references: [id])
+  name      String
+  type      TransactionType
+  isActive  Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  transactions FinancialTransaction[]
+
+  @@index([storeId])
+}
+
+enum TransactionType {
+  IN
+  OUT
+  TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+model FinancialTransaction {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  accountId String?
+  account   BankAccount? @relation(fields: [accountId], references: [id])
+
+  categoryId String?
+  category   TransactionCategory? @relation(fields: [categoryId], references: [id])
+
+  costCenterId String?
+  costCenter   CostCenter? @relation(fields: [costCenterId], references: [id])
+
+  type   TransactionType
+  status TransactionStatus @default(PENDING)
+
+  description    String
+  amount         Int // centavos
+  originalAmount Int? // antes de juros/descontos
+
+  dueDate  DateTime // vencimento
+  paidDate DateTime? // quando foi efetivada
+
+  paymentMethod PaymentMethod?
+
+  // Vínculos com outras áreas
+  serviceOrderId String?
+  saleId         String?
+
+  // ============================
+  // Dados de Máquina de Cartão (rastreabilidade)
+  // ============================
+  machineId String?
+  machine   CardMachine? @relation("FinancialTransactionToCardMachine", fields: [machineId], references: [id])
+
+  // Snapshots para contexto histórico (mantém dado mesmo se cadastro mudar)
+  machineNameSnapshot String? // Nome da máquina no momento
+  operatorSnapshot    String? // Operadora no momento
+
+  // Valores detalhados de taxa
+  grossAmount   Int?     @default(0) // Valor bruto (antes da taxa)
+  feeAmount     Int?     @default(0) // Taxa em centavos
+  feePercentage Decimal? @db.Decimal(5, 4) // Percentual da taxa
+
+  notes       String?
+  attachments Json?   @default("[]")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId])
+  @@index([accountId])
+  @@index([storeId, status])
+  @@index([storeId, paidDate])
+  @@index([storeId, dueDate])
+  @@index([storeId, saleId])
+  @@index([storeId, serviceOrderId])
+  @@index([storeId, type])
+  @@index([storeId, type, status])
+  @@index([storeId, costCenterId])
+  @@index([storeId, categoryId])
+  @@index([storeId, dueDate, status])
+  @@index([storeId, machineId]) // Para queries por máquina
+}
+
+model FinancialPeriod {
+  id        String    @id @default(cuid())
+  storeId   String
+  store     Store     @relation(fields: [storeId], references: [id])
+  month     Int
+  year      Int
+  status    String    @default("OPEN") // OPEN, CLOSED
+  closedAt  DateTime?
+  closedBy  String?
+  createdAt DateTime  @default(now())
+
+  @@unique([storeId, month, year])
+  @@index([storeId])
+}
+
+// ============================
+// COMISSÕES E METAS (Fase 4)
+// ============================
+
+enum CommissionType {
+  PERCENTAGE
+  FIXED
+}
+
+enum CommissionBase {
+  GROSS // Sobre valor bruto da Venda/OS
+  NET // Sobre valor líquido (após taxas de cartão, etc)
+  PROFIT // Sobre o lucro (Valor Líquido - CMV)
+}
+
+model CommissionRule {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  userId String? // Se null, é uma regra global da loja aplicável ao cargo
+  user   User?   @relation(fields: [userId], references: [id])
+
+  roleApplied UserRole? // Para criar uma regra que se aplique a todos os 'TECHNICIAN' por exemplo
+
+  module String // 'pdv', 'os', 'product', 'service' - define onde esta regra se aplica
+
+  type  CommissionType @default(PERCENTAGE)
+  base  CommissionBase @default(GROSS)
+  value Decimal        @db.Decimal(10, 4) // Ex: 10.00 (10%) ou 5000 (R$ 50,00 fixo)
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId])
+  @@index([userId])
+}
+
+enum CommissionStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+enum CommissionAdjustmentStatus {
+  PENDING_ADJUSTMENT
+  ADJUSTED
+  DISMISSED
+}
+
+model Commission {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  amount Int // centavos
+  status CommissionStatus @default(PENDING)
+
+  // Referências
+  saleId         String?
+  serviceOrderId String?
+
+  // Configs que geraram essa comissão
+  ruleId    String?
+  baseValue Int // Valor base em centavos (ex: valor do produto ou lucro)
+
+  paidAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  goalId String?
+  goal   Goal?   @relation(fields: [goalId], references: [id])
+  period String? // Referência de fechamento (ex: "2024-03") para bônus
+
+  // Reverse relation for CommissionAdjustment
+  adjustments CommissionAdjustment[]
+
+  @@unique([goalId, userId, period]) // Idempotência forte para bônus
+  @@index([storeId])
+  @@index([userId])
+  @@index([storeId, status])
+  @@index([storeId, createdAt])
+  @@index([storeId, userId, status])
+  @@index([storeId, saleId])
+  @@index([storeId, serviceOrderId])
+}
+
+model CommissionAdjustment {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  commissionId String
+  commission   Commission @relation(fields: [commissionId], references: [id])
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+
+  originalAmount Int // Valor original da comissão em centavos
+  reason         String // Motivo do ajuste (estorno, devolução, etc.)
+
+  referenceId   String? // saleId ou serviceOrderId que originou
+  referenceType String? // 'SALE' | 'SERVICE_ORDER'
+
+  status CommissionAdjustmentStatus @default(PENDING_ADJUSTMENT)
+
+  resolutionNote String? // Observação da resolução manual
+
+  createdAt DateTime @default(now())
+  createdBy String? // userId que criou (SYSTEM se automático)
+
+  resolvedAt DateTime?
+  resolvedBy String?
+
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([userId])
+}
+
+enum GoalType {
+  REVENUE // Faturamento bruto
+  PROFIT // Lucro
+  SALES_COUNT // Quantidade de vendas/OS
+  MARGIN // Margem de lucro
+  TICKET // Ticket Médio
+}
+
+enum GoalPeriod {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+}
+
+model Goal {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  userId String? // Se null, pode ser meta de TIME ou LOJA
+  user   User?   @relation(fields: [userId], references: [id])
+
+  teamId String? // Se presente, é uma meta de TIME
+  team   Team?   @relation(fields: [teamId], references: [id])
+
+  type   GoalType   @default(REVENUE)
+  period GoalPeriod @default(MONTHLY)
+
+  target   Int // Valor alvo em centavos ou unidades
+  achieved Int @default(0) // Valor já alcançado
+
+  startDate DateTime
+  endDate   DateTime
+
+  rewardAmount Int   @default(0) // centavos (Bônus de atingimento)
+  rewardTiers  Json? // [{ threshold: Int, rewardAmount: Int }]
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  commissions Commission[]
+
+  @@index([storeId])
+  @@index([userId])
+  @@index([teamId])
+  @@index([storeId, startDate, endDate])
+}
+
+// ============================
+// EQUIPES / TIMES
+// ============================
+model Team {
+  id        String   @id @default(cuid())
+  storeId   String
+  store     Store    @relation(fields: [storeId], references: [id])
+  name      String
+  leaderId  String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members TeamMember[]
+  goals   Goal[]
+
+  @@index([storeId])
+}
+
+model TeamMember {
+  id        String    @id @default(cuid())
+  teamId    String
+  team      Team      @relation(fields: [teamId], references: [id])
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  leftAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([teamId])
+  @@index([userId])
+  @@index([createdAt, leftAt])
+}
+
+// ============================
+// SEQUÊNCIA DE ORÇAMENTOS E TAREFAS
+// ============================
+model QuoteSequence {
+  id         String @id @default(cuid())
+  storeId    String @unique
+  store      Store  @relation(fields: [storeId], references: [id])
+  lastNumber Int    @default(0)
+}
+
+model TaskSequence {
+  id         String @id @default(cuid())
+  storeId    String @unique
+  store      Store  @relation(fields: [storeId], references: [id])
+  lastNumber Int    @default(0)
+}
+
+// ============================
+// GARANTIAS
+// ============================
+enum WarrantyType {
+  SERVICE
+  PRODUCT
+  DEVICE
+}
+
+enum WarrantyStatus {
+  ACTIVE
+  EXPIRING
+  EXPIRED
+  CLAIMED
+  VOIDED
+}
+
+model Warranty {
+  id      String       @id @default(cuid())
+  storeId String
+  store   Store        @relation(fields: [storeId], references: [id])
+  type    WarrantyType
+
+  serviceOrderId String?
+  serviceOrder   ServiceOrder? @relation(fields: [serviceOrderId], references: [id])
+  saleId         String?
+  sale           Sale?         @relation(fields: [saleId], references: [id])
+  clientId       String
+  client         Client        @relation(fields: [clientId], references: [id])
+  productId      String?
+  product        Product?      @relation(fields: [productId], references: [id])
+
+  description String
+  startDate   DateTime       @default(now())
+  endDate     DateTime
+  status      WarrantyStatus @default(ACTIVE)
+  claimsCount Int            @default(0)
+  totalCost   Int            @default(0) // centavos
+  notes       String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  sellerId String? // Adicionado para vincular o vendedor à garantia
+  seller   User?   @relation("UserToWarranty", fields: [sellerId], references: [id])
+
+  claims WarrantyClaim[]
+
+  @@unique([serviceOrderId, storeId])
+  @@unique([saleId, storeId])
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([storeId, status, endDate])
+  @@index([storeId, endDate])
+  @@index([storeId, clientId])
+}
+
+model WarrantyClaim {
+  id           String   @id @default(cuid())
+  warrantyId   String
+  warranty     Warranty @relation(fields: [warrantyId], references: [id])
+  storeId      String
+  store        Store    @relation(fields: [storeId], references: [id])
+  reason       String
+  cost         Int      @default(0) // centavos
+  technicianId String?
+  technician   User?    @relation("TechnicianClaims", fields: [technicianId], references: [id])
+  resolution   String?
+  photos       Json     @default("[]")
+  claimedAt    DateTime @default(now())
+
+  @@index([warrantyId])
+  @@index([storeId])
+}
+
+// ============================
+// ORÇAMENTOS
+// ============================
+enum QuoteStatus {
+  DRAFT
+  SENT
+  APPROVED
+  REJECTED
+  EXPIRED
+  CONVERTED
+}
+
+model Quote {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+  number  Int
+
+  clientId String?
+  client   Client? @relation(fields: [clientId], references: [id])
+  sellerId String
+  seller   User    @relation(fields: [sellerId], references: [id])
+
+  deviceBrand String?
+  deviceModel String?
+  deviceImei  String?
+  issue       String?
+  diagnosis   String?
+
+  validUntil DateTime?
+  status     QuoteStatus @default(DRAFT)
+  lostReason String? // Motivo de perda (taxonomia unificada)
+  notes      String?
+
+  // CRM - Funil Comercial
+  lostAt        DateTime? // Data da Perda Real
+  lastContactAt DateTime? @default(now()) // Último contato/interação comercial
+
+  convertedToOs ServiceOrder?   @relation("QuoteToOS")
+  scenarios     QuoteScenario[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([storeId, number])
+  @@index([storeId])
+  @@index([storeId, status])
+  @@index([storeId, status, createdAt])
+  @@index([storeId, sellerId])
+}
+
+model QuoteScenario {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation("StoreToQuoteScenario", fields: [storeId], references: [id])
+  quoteId String
+  quote   Quote  @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+
+  name          String
+  isRecommended Boolean @default(false)
+
+  grossAmount Int     @default(0) // centavos
+  discount    Int     @default(0) // centavos (desconto global do cenário)
+  netAmount   Int     @default(0) // centavos
+  profit      Int     @default(0) // centavos
+  margin      Decimal @default(0) @db.Decimal(5, 2)
+
+  items QuoteItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([quoteId])
+  @@index([storeId])
+}
+
+enum QuoteItemType {
+  PRODUCT
+  SERVICE
+}
+
+model QuoteItem {
+  id         String        @id @default(cuid())
+  storeId    String
+  store      Store         @relation("StoreToQuoteItem", fields: [storeId], references: [id])
+  scenarioId String
+  scenario   QuoteScenario @relation(fields: [scenarioId], references: [id], onDelete: Restrict)
+
+  type      QuoteItemType
+  productId String? // Null = Item customizado sem cadastro
+  product   Product?      @relation(fields: [productId], references: [id])
+
+  description String
+  quantity    Int    @default(1)
+  price       Int    @default(0) // centavos (Preço vendido)
+  costPrice   Int    @default(0) // centavos (Preço de custo no momento do orçamento)
+  discount    Int    @default(0) // centavos
+
+  @@index([scenarioId])
+  @@index([productId])
+  @@index([storeId])
+}
+
+// ============================
+// TAREFAS E AGENDA
+// ============================
+enum TaskType {
+  OPERATIONAL
+  ADMINISTRATIVE
+  COMMERCIAL
+  RECURRING
+}
+
+enum TaskPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+  CRITICAL
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  BLOCKED
+}
+
+model Task {
+  id          String   @id @default(cuid())
+  storeId     String
+  store       Store    @relation(fields: [storeId], references: [id])
+  number      Int
+  type        TaskType
+  title       String
+  description String?
+
+  assigneeId String
+  assignee   User   @relation("AssignedTasks", fields: [assigneeId], references: [id])
+  createdBy  String
+
+  priority TaskPriority @default(NORMAL)
+  status   TaskStatus   @default(PENDING)
+
+  dueDate     DateTime?
+  completedAt DateTime?
+
+  serviceOrderId String?
+  serviceOrder   ServiceOrder? @relation(fields: [serviceOrderId], references: [id])
+  clientId       String?
+  client         Client?       @relation(fields: [clientId], references: [id])
+
+  isRecurring   Boolean @default(false)
+  recurringRule Json?
+  attachments   Json    @default("[]")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([storeId, number])
+  @@index([storeId])
+  @@index([storeId, assigneeId])
+  @@index([storeId, status])
+  @@index([storeId, dueDate])
+}
+
+// ============================
+// CONSTRUTOR DE RELATÓRIOS
+// ============================
+model SavedReport {
+  id          String   @id @default(cuid())
+  storeId     String
+  store       Store    @relation(fields: [storeId], references: [id])
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+  name        String
+  description String?
+  module      String // Ex: 'OS', 'SALES', 'PRODUCTS', 'FINANCE'
+  config      Json // JSON contendo: fields, filters, groupings, viewType (table/chart)
+  isFavorite  Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([storeId, userId])
+}
+
+// ============================
+// ALERTAS E AGENDAMENTOS DE RELATÓRIOS
+// ============================
+enum AlertCondition {
+  LESS_THAN
+  GREATER_THAN
+  EQUAL_TO
+}
+
+model ReportAlert {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+  userId  String
+  user    User   @relation(fields: [userId], references: [id])
+
+  name      String
+  metric    String // Ex: 'profit', 'revenue', 'stock_low'
+  condition AlertCondition
+  value     Decimal        @db.Decimal(12, 2)
+  notifyVia String // 'system', 'email', 'whatsapp'
+
+  isActive    Boolean   @default(true)
+  lastTrigger DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId, userId])
+}
+
+model ScheduledReport {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+  userId  String
+  user    User   @relation(fields: [userId], references: [id])
+
+  name       String
+  reportType String // Ex: 'financeiro', 'equipe'
+  format     String // 'pdf', 'excel', 'csv'
+
+  frequency  String // 'daily', 'weekly', 'monthly'
+  dayOfWeek  Int? // 0-6
+  dayOfMonth Int? // 1-31
+  time       String // '09:00'
+
+  recipients Json // ["email@email.com"]
+
+  isActive Boolean   @default(true)
+  lastRun  DateTime?
+  nextRun  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId, userId])
+}
+
+// ============================
+// MÉTRICAS AGREGADAS (DASHBOARD)
+// ============================
+model StoreDailyMetric {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  date DateTime
+
+  salesCount   Int @default(0)
+  salesRevenue Int @default(0) // centavos
+  salesCost    Int @default(0) // centavos
+  salesProfit  Int @default(0) // centavos
+
+  osOpened Int @default(0)
+  osClosed Int @default(0)
+
+  transactionsIn  Int @default(0) // centavos
+  transactionsOut Int @default(0) // centavos
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([storeId, date])
+  @@index([storeId, date])
+}
+
+model DashboardSnapshot {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id])
+
+  date DateTime
+
+  revenue      Int     @default(0) // centavos
+  profit       Int     @default(0) // centavos
+  profitMargin Decimal @default(0) @db.Decimal(5, 2)
+
+  salesCount    Int @default(0)
+  ticketAverage Int @default(0) // centavos
+
+  osOpened Int @default(0)
+  osClosed Int @default(0)
+
+  transactionsIn  Int @default(0) // centavos
+  transactionsOut Int @default(0) // centavos
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([storeId, date])
+  @@index([storeId, date])
+}
+
+// ============================
+// SUGESTÕES (CENTRO DE FEEDBACK)
+// ============================
+enum SuggestionStatus {
+  OPEN
+  PLANNED
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+model Suggestion {
+  id          String           @id @default(cuid())
+  storeId     String
+  authorId    String
+  author      User             @relation(fields: [authorId], references: [id])
+  title       String
+  description String
+  category    String
+  status      SuggestionStatus @default(OPEN)
+  priority    String?          @default("MEDIUM")
+  voteCount   Int              @default(0)
+  impact      String?
+  timeSaved   String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  votes    SuggestionVote[]
+  comments SuggestionComment[]
+
+  @@index([storeId])
+  @@index([authorId])
+  @@index([status])
+}
+
+model SuggestionVote {
+  id           String     @id @default(cuid())
+  suggestionId String
+  suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+  userId       String
+  createdAt    DateTime   @default(now())
+
+  @@unique([suggestionId, userId])
+}
+
+model SuggestionComment {
+  id           String     @id @default(cuid())
+  storeId      String
+  suggestionId String
+  suggestion   Suggestion @relation(fields: [suggestionId], references: [id], onDelete: Cascade)
+  authorId     String
+  author       User       @relation(fields: [authorId], references: [id])
+  content      String
+  createdAt    DateTime   @default(now())
+
+  @@index([storeId])
+}
+
+model MonthlySnapshot {
+  id        String   @id @default(cuid())
+  storeId   String
+  month     Int
+  year      Int
+  data      Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, month, year])
+  @@index([storeId, year, month])
+}

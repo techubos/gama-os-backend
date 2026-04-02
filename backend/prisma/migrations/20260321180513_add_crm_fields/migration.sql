@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Quote" ADD COLUMN     "lastContactAt" TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP,
+ADD COLUMN     "lostAt" TIMESTAMP(3);
