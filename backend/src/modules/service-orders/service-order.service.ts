@@ -378,7 +378,7 @@ export const ServiceOrderService = {
                     }
                 }
 
-                await tx.serviceItem.deleteMany({ where: { serviceOrderId: id } });
+                await tx.serviceItem.deleteMany({ where: { serviceOrderId: id, storeId } });
             }
 
             return await tx.serviceOrder.update({
@@ -826,4 +826,5 @@ export const ServiceOrderService = {
                 paymentStatus: result.paymentStatus,
             },
         };
+    },
 };
