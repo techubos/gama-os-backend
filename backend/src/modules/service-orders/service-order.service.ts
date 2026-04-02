@@ -549,27 +549,52 @@ export const ServiceOrderService = {
             riskLevel: input.status === 'CANCELLED' ? 'HIGH' : 'LOW'
         });
 
-        if (input.status === 'WAITING_PICKUP') {
-            const { ProductService } = await import('../products/product.service.js');
-            const itemsWithProducts = existing.serviceItems
-                .filter((item: any) => item.productId && item.quantity > 0)
-                .map((item: any) => ({
-                    productId: item.productId,
-                    quantity: item.quantity,
-                }));
+        try {
+            if (input.status === 'WAITING_PICKUP') {
+                const { ProductService } = await import('../products/product.service.js');
+                const itemsWithProducts = existing.serviceItems
+                    .filter((item: any) => item.productId && item.quantity > 0)
+                    .map((item: any) => ({
+                        productId: item.productId,
+                        quantity: item.quantity,
+                    }));
 
-            if (itemsWithProducts.length > 0) {
-                const stockResult = await ProductService.deductStockFromOs(
-                    storeId,
-                    id,
-                    itemsWithProducts,
-                    userId
-                );
+                if (itemsWithProducts.length > 0) {
+                    const stockResult = await ProductService.deductStockFromOs(
+                        storeId,
+                        id,
+                        itemsWithProducts,
+                        userId
+                    );
 
-                if (stockResult.deducted > 0 || stockResult.errors.length > 0) {
-                    console.log(`[ESTOQUE] OS #${existing.osNumber} | Deduzidos: ${stockResult.deducted} | Ignorados (idempotente): ${stockResult.skipped} | Erros: ${stockResult.errors.length}`, stockResult.errors);
+                    if (stockResult.errors.length > 0) {
+                        // Attempt rollback - OS status already committed
+                        await prisma.serviceOrder.update({
+                            where: { id, storeId },
+                            data: { status: existing.status }
+                        });
+                        logger.warn('STOCK_DEDUCTION_ROLLBACK', {
+                            osId: id,
+                            storeId,
+                            originalStatus: existing.status,
+                            attemptedStatus: input.status,
+                            errors: stockResult.errors
+                        });
+                        throw new AppError(`Stock error: ${stockResult.errors.join(', ')}`, 400);
+                    }
+
+                    if (stockResult.deducted > 0 || stockResult.errors.length > 0) {
+                        console.log(`[ESTOQUE] OS #${existing.osNumber} | Deduzidos: ${stockResult.deducted} | Ignorados (idempotente): ${stockResult.skipped} | Erros: ${stockResult.errors.length}`, stockResult.errors);
+                    }
                 }
             }
+        } catch (err) {
+            logger.error('STOCK_DEDUCTION_AFTER_COMMIT: Could not complete stock deduction', {
+                osId: id,
+                storeId,
+                error: err instanceof Error ? err.message : String(err)
+            });
+            throw err;
         }
 
         if (input.status === 'DELIVERED') {
