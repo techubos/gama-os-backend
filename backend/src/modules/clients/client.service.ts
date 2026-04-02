@@ -271,8 +271,8 @@ export class ClientService {
         });
 
         // Invalidar cache de lista e detail
-        await cacheService.invalidateCache(`v1:client-list:${storeId}:*`);
-        await cacheService.invalidateCache(`v1:client-detail:${storeId}:*`);
+        await cacheService.invalidateCache(`v1:${storeId}:client-list:*`);
+        await cacheService.invalidateCache(`v1:${storeId}:client-detail:*`);
 
         return client;
     }
@@ -369,8 +369,8 @@ export class ClientService {
         });
 
         // Invalidar todos os caches relacionados
-        await cacheService.invalidateCache(`v1:client-list:${storeId}:*`);
-        await cacheService.invalidateCache(`v1:client-detail:${storeId}:*`);
+        await cacheService.invalidateCache(`v1:${storeId}:client-list:*`);
+        await cacheService.invalidateCache(`v1:${storeId}:client-detail:*`);
     }
 
     // ==========================================
