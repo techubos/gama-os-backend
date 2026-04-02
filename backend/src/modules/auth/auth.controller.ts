@@ -7,10 +7,9 @@ import { AuthenticatedRequest } from '../../types/index.js';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/database.js';
 
-const getCookieSameSite = (): 'strict' | 'lax' | 'none' | undefined => {
-    // Remover SameSite completamente para ver se resolve o problema
-    // O navegador vai usar o valor padrão (Lax)
-    return undefined;
+const getCookieSameSite = (): 'strict' | 'lax' | 'none' => {
+    // 'lax' is a good balance between security and UX
+    return 'lax';
 };
 
 const getCookieSecureFlag = (): boolean => {
