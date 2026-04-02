@@ -684,6 +684,17 @@ export const ServiceOrderService = {
             });
             const defaultCashAccountId = defaultCashAccount?.id ?? null;
 
+            // Calculate what total would be AFTER this payment (before creating)
+            const paidAgg = await tx.payment.aggregate({
+                where: { serviceOrderId: id, storeId },
+                _sum: { amount: true }
+            });
+            const actualPaidAmount = (paidAgg._sum.amount ?? 0) + input.amount;
+
+            if (actualPaidAmount > order.totalAmount) {
+                throw new AppError('Payment exceeds the total amount', 400, 'OVERPAYMENT');
+            }
+
             const createdPayment = await tx.payment.create({
                 data: {
                     storeId,
@@ -703,22 +714,6 @@ export const ServiceOrderService = {
                     operatorSnapshot: machineSnapshot?.operator || null,
                 },
             });
-
-            const paidAgg = await tx.payment.aggregate({
-                where: { serviceOrderId: id, storeId },
-                _sum: { amount: true }
-            });
-            const actualPaidAmount = paidAgg._sum.amount ?? 0;
-
-            if (actualPaidAmount > order.totalAmount) {
-                await tx.payment.update({
-                    where: { id: createdPayment.id, storeId },
-                    data: {
-                        notes: `[OVERPAYMENT_CANCELLED] max=${order.totalAmount}, attempted=${actualPaidAmount}`
-                    }
-                });
-                throw new AppError('Payment exceeds the total amount', 400, 'OVERPAYMENT');
-            }
 
             const paymentStatus: 'PENDING' | 'PAID' | 'PARTIAL' =
                 actualPaidAmount >= order.totalAmount ? 'PAID' : 'PARTIAL';
