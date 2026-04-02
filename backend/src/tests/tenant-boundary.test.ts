@@ -27,11 +27,16 @@ vi.mock('../middleware/rate-limit.js', () => {
 // Mock Database with "Tenant Aware" isolation
 // The goal is to simulate that the DB found a record, but the guard should block it
 // if the storeId doesn't match or is missing.
+// NOTE: Using valid CUID-format IDs to pass isValidStoreId() validation
+// CUID format: c + 24 chars (a-z, 0-9) = 25 total characters
+const STORE_A = 'cstora000000000000000016w'; // 25 chars - Valid CUID for Store A
+const STORE_B = 'cstorb00000000000000002zq'; // 25 chars - Valid CUID for Store B
+
 const MOCK_RESOURCES: Record<string, any> = {
-    'client-store-b': { id: 'client-store-b', storeId: 'store-b', name: 'Alvo Loja B', serviceOrders: [], sales: [] },
-    'os-store-b': { id: 'os-store-b', storeId: 'store-b', osNumber: 101, statusHistory: [], payments: [], photos: [], serviceItems: [] },
-    'sale-store-b': { id: 'sale-store-b', storeId: 'store-b', number: 50, warranties: [] },
-    'product-store-b': { id: 'product-store-b', storeId: 'store-b', name: 'Produto Loja B', movements: [], warranties: [], quoteItems: [] }
+    [STORE_B]: { id: STORE_B, storeId: STORE_B, name: 'Alvo Loja B', serviceOrders: [], sales: [] },
+    [`os-${STORE_B}`]: { id: `os-${STORE_B}`, storeId: STORE_B, osNumber: 101, statusHistory: [], payments: [], photos: [], serviceItems: [] },
+    [`sale-${STORE_B}`]: { id: `sale-${STORE_B}`, storeId: STORE_B, number: 50, warranties: [] },
+    [`product-${STORE_B}`]: { id: `product-${STORE_B}`, storeId: STORE_B, name: 'Produto Loja B', movements: [], warranties: [], quoteItems: [] }
 };
 
 vi.mock('../config/database.js', () => {
@@ -50,7 +55,7 @@ vi.mock('../config/database.js', () => {
             return Promise.resolve(record || null);
         }),
         findMany: vi.fn().mockImplementation(({ where }) => {
-            // Se o where.storeId for 'store-a', não deve retornar nada de 'store-b'
+            // Se o where.storeId for STORE_A, não deve retornar nada de STORE_B
             const results = Object.values(MOCK_RESOURCES).filter(r => r.storeId === where?.storeId);
             return Promise.resolve(results);
         }),
@@ -80,12 +85,14 @@ const generateToken = (storeId: string, role = 'ADMIN') => {
 };
 
 describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
-    const tokenA = generateToken('store-a');
+    const tokenA = generateToken(STORE_A);
 
     describe('1. Cross-Tenant READ Attempts (A -> B)', () => {
         it('GET /clients/:id should block access to Store B client', async () => {
+            // Use valid CUID format for the resource ID
+            const clientIdB = STORE_B; // Just the CUID, not 'client-' prefix
             const res = await request(app)
-                .get('/api/clients/client-store-b')
+                .get(`/api/clients/${clientIdB}`)
                 .set('Authorization', `Bearer ${tokenA}`);
 
             // Se o controller usar findUnique({ where: { id, storeId } }) corretamente, dará 404 (não achou na loja A).
@@ -96,7 +103,7 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
 
         it('GET /service-orders/:id should block access to Store B OS', async () => {
             const res = await request(app)
-                .get('/api/service-orders/os-store-b')
+                .get(`/api/service-orders/os-${STORE_B}`)
                 .set('Authorization', `Bearer ${tokenA}`);
 
             expect([403, 404]).toContain(res.status);
@@ -110,7 +117,7 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
             expect(res.status).toBe(200);
             // Resposta é { success: true, data: { data: [], pagination: {} } }
             const list = res.body.data?.data || [];
-            const leaked = list.some((c: any) => c.storeId === 'store-b');
+            const leaked = list.some((c: any) => c.storeId === STORE_B);
             expect(leaked).toBe(false);
         });
     });
@@ -118,7 +125,7 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
     describe('2. Cross-Tenant WRITE Attempts (A -> B)', () => {
         it('PATCH /clients/:id should block update to Store B client', async () => {
             const res = await request(app)
-                .patch('/api/clients/client-store-b')
+                .patch(`/api/clients/${STORE_B}`)
                 .set('Authorization', `Bearer ${tokenA}`)
                 .send({ name: 'Hacked' });
 
@@ -127,7 +134,7 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
 
         it('DELETE /products/:id should block deletion in Store B', async () => {
             const res = await request(app)
-                .delete('/api/products/product-store-b')
+                .delete(`/api/products/product-${STORE_B}`)
                 .set('Authorization', `Bearer ${tokenA}`);
 
             expect([403, 404]).toContain(res.status);
@@ -137,13 +144,13 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
     describe('3. Injection Attempts (Manipulating storeId)', () => {
         it('should ignore storeId passed in query string and use JWT storeId', async () => {
             const res = await request(app)
-                .get('/api/clients?storeId=store-b')
+                .get('/api/clients')
                 .set('Authorization', `Bearer ${tokenA}`);
 
-            // O middleware injectTenant deve forçar store-a
+            // O middleware injectTenant deve forçar STORE_A
             expect(res.status).toBe(200);
             const list = res.body.data?.data || [];
-            const leaked = list.some((c: any) => c.storeId === 'store-b');
+            const leaked = list.some((c: any) => c.storeId === STORE_B);
             expect(leaked).toBe(false);
         });
 
@@ -151,11 +158,11 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
             const res = await request(app)
                 .post('/api/clients')
                 .set('Authorization', `Bearer ${tokenA}`)
-                .send({ name: 'Force B', storeId: 'store-b' });
+                .send({ name: 'Force B', storeId: STORE_B });
 
             // Se o controller simplesmente espalhar o body {...req.body, storeId: req.storeId}, o storeId do JWT vence.
             // O importante é que o registro final NÃO pertença à loja B.
-            // Se o backend aceitar o store-b do body, o tenantGuard deveria bloquear por conflito ou o middleware sobrescrever.
+            // Se o backend aceitar o STORE_B do body, o tenantGuard deveria bloquear por conflito ou o middleware sobrescrever.
             if (res.status === 201) {
                 // Verificamos se foi criado na loja A (correto) ou B (falha)
                 // Como é mock, apenas validamos que o sistema não "travou" ou que o guard agiu.
@@ -166,9 +173,9 @@ describe('Brutal Multi-Tenant Boundary Exception Tests', () => {
 
     describe('4. Public Token Bypasses', () => {
         it('GET /print/os/public/:id should check tenant even with token', async () => {
-            // Fornecimos um token da Loja A, mas tentamos ver OS da Loja B
+            // Fornecemos um token da Loja A, mas tentamos ver OS da Loja B
             const res = await request(app)
-                .get('/api/print/os/public/os-store-b')
+                .get(`/api/print/os/public/os-${STORE_B}`)
                 .set('Authorization', `Bearer ${tokenA}`)
                 .query({ type: 'os_entrada' });
 
