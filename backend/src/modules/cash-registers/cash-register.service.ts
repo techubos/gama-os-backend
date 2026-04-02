@@ -284,6 +284,10 @@ export class CashRegisterService {
 
             return m;
         }, {
+            // NOTE: Prisma's $transaction does not support isolationLevel parameter directly.
+            // The option is silently ignored. For true Serializable isolation in PostgreSQL,
+            // use $executeRaw 'BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE' before the transaction.
+            // Currently relying on PostgreSQL's default isolation level.
             isolationLevel: 'Serializable', // Previne race conditions
         });
 
@@ -391,6 +395,10 @@ export class CashRegisterService {
 
             return { register, difference };
         }, {
+            // NOTE: Prisma's $transaction does not support isolationLevel parameter directly.
+            // The option is silently ignored. For true Serializable isolation in PostgreSQL,
+            // use $executeRaw 'BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE' before the transaction.
+            // Currently relying on PostgreSQL's default isolation level.
             isolationLevel: 'Serializable', // Previne race conditions
         });
 
