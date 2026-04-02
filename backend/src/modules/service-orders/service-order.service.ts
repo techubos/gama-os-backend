@@ -596,28 +596,6 @@ export const ServiceOrderService = {
     },
 
     addPayment: async function(storeId: string, id: string, userId: string, input: CreatePaymentInput) {
-        if (input.idempotencyKey) {
-            const existing = await prisma.payment.findFirst({
-                where: { storeId, idempotencyKey: input.idempotencyKey },
-                include: { serviceOrder: { select: { totalAmount: true, paidAmount: true } } }
-            });
-            if (existing) {
-                logger.info('Idempotent payment returned (already exists)', {
-                    storeId, osId: id, idempotencyKey: input.idempotencyKey, paymentId: existing.id
-                });
-                const order = existing.serviceOrder;
-                return {
-                    payment: existing,
-                    orderBalance: {
-                        totalAmount: order.totalAmount,
-                        paidAmount: order.paidAmount,
-                        remaining: order.totalAmount - order.paidAmount,
-                        paymentStatus: order.paidAmount >= order.totalAmount ? 'PAID' : 'PARTIAL',
-                    },
-                };
-            }
-        }
-
         const currentRegister = await prisma.cashRegister.findFirst({
             where: { storeId, operatorId: userId, status: { in: ['OPEN', 'REOPENED'] } }
         });
@@ -669,6 +647,26 @@ export const ServiceOrderService = {
                 }
             });
             if (!order) throw new NotFoundError('Service Order');
+
+            // Idempotency check inside transaction
+            if (input.idempotencyKey) {
+                const existing = await tx.payment.findFirst({
+                    where: { storeId, idempotencyKey: input.idempotencyKey },
+                });
+                if (existing) {
+                    const paidAgg = await tx.payment.aggregate({
+                        where: { serviceOrderId: id, storeId },
+                        _sum: { amount: true }
+                    });
+                    const actualPaidAmount = paidAgg._sum.amount ?? 0;
+                    const paymentStatus: 'PENDING' | 'PAID' | 'PARTIAL' =
+                        actualPaidAmount >= order.totalAmount ? 'PAID' : 'PARTIAL';
+                    logger.info('Idempotent payment returned (already exists)', {
+                        storeId, osId: id, idempotencyKey: input.idempotencyKey, paymentId: existing.id
+                    });
+                    return { createdPayment: existing, order, actualPaidAmount, paymentStatus };
+                }
+            }
 
             if (order.status === 'CANCELLED') {
                 throw new AppError(
@@ -804,6 +802,8 @@ export const ServiceOrderService = {
             });
 
             return { createdPayment, order, actualPaidAmount, paymentStatus };
+        }, {
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable
         });
 
         logger.info('Payment added to service order', {
