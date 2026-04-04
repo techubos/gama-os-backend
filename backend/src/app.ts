@@ -20,6 +20,7 @@ import { requestLogger } from './middleware/request-logger.js';
 import { authenticate as _authMiddleware } from './middleware/auth.js';
 import { injectTenant as _tenantMiddleware } from './middleware/tenant.js';
 import { globalRbacMiddleware } from './middleware/global-rbac.js';
+import { trialGuard } from './middleware/trial-guard.js';
 import { authLimiter, publicLimiter, apiLimiter, adminLimiter } from './middleware/rate-limit.js';
 import { metricsMiddleware, metricsHandler } from './monitoring/metrics.js';
 import { monitorMiddleware } from './system/monitor.service.js';
@@ -172,6 +173,7 @@ app.use('/api', apiLimiter);
 // GLOBAL RBAC & API REGISTRY
 // ============================
 app.use('/api', globalRbacMiddleware);
+app.use('/api', trialGuard);
 
 // ============================
 // HEALTH CHECK
