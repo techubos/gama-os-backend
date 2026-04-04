@@ -37,3 +37,6 @@ export interface ApiResponse<T = unknown> {
         cursor?: string;
     };
 }
+
+export { TrialStatus } from './trial.js';
+export type { TrialLead, CreateTrialInput } from './trial.js';
