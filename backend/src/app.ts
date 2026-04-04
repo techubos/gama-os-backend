@@ -1,53 +1,32 @@
 // app.ts - GAMA OS Application
-import express from 'express';
+// Usa imports dinâmicos para evitar ciclos ESM que causavam deadlock na inicialização
+import express, { Express } from 'express';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
+import fs from 'fs';
+import path from 'path';
+
+// Importações de configuração (seguras, sem dependências circulares)
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
-import { authLimiter, publicLimiter, apiLimiter, adminLimiter } from './middleware/rate-limit.js';
+import { prisma } from './config/database.js';
+import { redis } from './config/redis.js';
+
+// Middleware
 import { errorHandler } from './middleware/error-handler.js';
 import { requestIdMiddleware } from './middleware/request-id.js';
 import { requestLogger } from './middleware/request-logger.js';
-import { authRoutes } from './modules/auth/auth.routes.js';
-import { clientRoutes } from './modules/clients/client.routes.js';
-import { serviceOrderRoutes } from './modules/service-orders/service-order.routes.js';
-import { osPhotoRoutes } from './modules/service-orders/os-photo.routes.js';
-import { productRoutes } from './modules/products/product.routes.js';
-import { cardMachineRoutes } from './modules/card-machines/card-machine.routes.js';
-import { saleRoutes } from './modules/sales/sale.routes.js';
-import { deviceRoutes } from './modules/devices/device.routes.js';
-import { devicePurchaseRoutes } from './modules/devices/purchase.routes.js';
-import { deviceTradeInRoutes } from './modules/devices/tradein.routes.js';
-import { deviceSaleRoutes } from './modules/device-sales/device-sale.routes.js';
-import { deviceDemandRoutes } from './modules/device-demands/demand.routes.js';
-import { cashRegisterRoutes } from './modules/cash-registers/cash-register.routes.js';
-import { financeRoutes } from './modules/finances/finance.routes.js';
-import { employeeRoutes } from './modules/employees/employee.routes.js';
-import { goalRoutes } from './modules/goals/goal.routes.js';
-import teamRoutes from './modules/goals/team.routes.js';
-import { warrantyRoutes } from './modules/warranty_engine/warranty.routes.js';
-import { quoteRoutes } from './modules/quotes/quote.routes.js';
-import { QuoteController } from './modules/quotes/quote.controller.js';
-import { taskRoutes } from './modules/tasks/task.routes.js';
-import auditRoutes from './modules/audit/audit.routes.js';
-import reportRoutes from './modules/reports_engine/report.routes.js';
-import printRoutes from './modules/print/print.routes.js';
-import { storeRoutes } from './modules/stores/store.routes.js';
-import { uploadRoutes } from './modules/upload/upload.routes.js';
-import { dashboardRoutes } from './modules/dashboard/dashboard.routes.js';
-import suggestionRoutes from './modules/suggestions/suggestion.routes.js';
-import { metricsMiddleware, metricsHandler } from './monitoring/metrics.js';
-import { monitorMiddleware } from './system/monitor.service.js';
-import { systemRoutes } from './system/system.routes.js';
-import fs from 'fs';
-import path from 'path';
 import { authenticate as _authMiddleware } from './middleware/auth.js';
 import { injectTenant as _tenantMiddleware } from './middleware/tenant.js';
 import { globalRbacMiddleware } from './middleware/global-rbac.js';
-import { prisma } from './config/database.js';
-import { redis } from './config/redis.js';
-import { publicCatalogRoutes } from './modules/public/public-catalog.routes.js';
+import { authLimiter, publicLimiter, apiLimiter, adminLimiter } from './middleware/rate-limit.js';
+import { metricsMiddleware, metricsHandler } from './monitoring/metrics.js';
+import { monitorMiddleware } from './system/monitor.service.js';
+import { systemRoutes } from './system/system.routes.js';
+
+// Controllers para rotas públicas
+import { QuoteController } from './modules/quotes/quote.controller.js';
 import { WarrantyController } from './modules/warranty_engine/warranty.controller.js';
 import { ServiceOrderController } from './modules/service-orders/service-order.controller.js';
 
@@ -55,9 +34,6 @@ import { ServiceOrderController } from './modules/service-orders/service-order.c
 if (!fs.existsSync('logs')) {
     fs.mkdirSync('logs');
 }
-
-// Inicializar Sentry (será feito no startServer se necessário)
-// initSentry();
 
 const app = express();
 
@@ -88,7 +64,11 @@ app.options('*', cors(corsOptions) as any);
 // MONITORING (Prometheus & System Brain)
 // ============================
 app.get('/metrics', (req, res, next) => {
-    if (req.headers.authorization !== `Bearer ${process.env.METRICS_TOKEN}`) {
+    const metricsToken = process.env.METRICS_TOKEN;
+    if (!metricsToken) {
+        return res.status(403).send('Forbidden: METRICS_TOKEN not configured');
+    }
+    if (req.headers.authorization !== `Bearer ${metricsToken}`) {
         return res.status(403).send('Forbidden');
     }
     next();
@@ -244,66 +224,163 @@ app.post('/api/public/quotes/:id/approve', (req, res, next) => QuoteController.a
 app.post('/api/public/quotes/:id/reject', (req, res, next) => QuoteController.rejectPublicQuote(req, res, next));
 
 // ============================
-// ROUTES
+// ROUTES (carregados dinamicamente para evitar ciclos ESM)
 // ============================
-app.use('/api/auth', authRoutes);
-app.use('/api/clients', clientRoutes);
-app.use('/api/service-orders', serviceOrderRoutes);
-app.use('/api/os-photos', osPhotoRoutes);
-app.use('/api/products', productRoutes);
-app.use('/api/card-machines', cardMachineRoutes);
-app.use('/api/sales', saleRoutes);
-app.use('/api/devices', deviceRoutes);
-app.use('/api/device-purchases', devicePurchaseRoutes);
-app.use('/api/device-tradeins', deviceTradeInRoutes);
-app.use('/api/device-sales', deviceSaleRoutes);
-app.use('/api/device-demands', deviceDemandRoutes);
-app.use('/api/cash-registers', cashRegisterRoutes);
-app.use('/api/audit', auditRoutes);
-app.use('/api/reports', reportRoutes);
-app.use(['/api/financial', '/api/finances'], financeRoutes);
-app.use('/api/employees', employeeRoutes);
-app.use('/api/goals', goalRoutes);
-app.use('/api/teams', teamRoutes);
-app.use('/api/warranties', warrantyRoutes);
-app.use('/api/quotes', quoteRoutes);
-app.use('/api/tasks', taskRoutes);
-app.use('/api/suggestions', suggestionRoutes);
-app.use('/api/print', printRoutes);
-app.use('/api/stores', storeRoutes);
-app.use('/api/upload', uploadRoutes);
-app.use('/api/dashboard', dashboardRoutes);
-app.use('/api/system', systemRoutes);
+async function setupRoutes() {
+    logger.info('Loading routes dynamically...');
 
-// ============================
-// ROTAS PÚBLICAS - Catálogo Online
-// ============================
-app.use('/api/public/catalogo', publicCatalogRoutes);
+    const [
+        authMod,
+        clientMod,
+        serviceOrderMod,
+        osPhotoMod,
+        productMod,
+        cardMachineMod,
+        saleMod,
+        deviceMod,
+        devicePurchaseMod,
+        deviceTradeInMod,
+        deviceSaleMod,
+        deviceDemandMod,
+        cashRegisterMod,
+        financeMod,
+        employeeMod,
+        goalMod,
+        teamMod,
+        warrantyMod,
+        quoteMod,
+        taskMod,
+        auditMod,
+        reportMod,
+        printMod,
+        storeMod,
+        uploadMod,
+        dashboardMod,
+        suggestionMod,
+        systemMod,
+        publicCatalogMod,
+        pdvMod,
+        trialMod,
+    ] = await Promise.all([
+        import('./modules/auth/auth.routes.js'),
+        import('./modules/clients/client.routes.js'),
+        import('./modules/service-orders/service-order.routes.js'),
+        import('./modules/service-orders/os-photo.routes.js'),
+        import('./modules/products/product.routes.js'),
+        import('./modules/card-machines/card-machine.routes.js'),
+        import('./modules/sales/sale.routes.js'),
+        import('./modules/devices/device.routes.js'),
+        import('./modules/devices/purchase.routes.js'),
+        import('./modules/devices/tradein.routes.js'),
+        import('./modules/device-sales/device-sale.routes.js'),
+        import('./modules/device-demands/demand.routes.js'),
+        import('./modules/cash-registers/cash-register.routes.js'),
+        import('./modules/finances/finance.routes.js'),
+        import('./modules/employees/employee.routes.js'),
+        import('./modules/goals/goal.routes.js'),
+        import('./modules/goals/team.routes.js'),
+        import('./modules/warranty_engine/warranty.routes.js'),
+        import('./modules/quotes/quote.routes.js'),
+        import('./modules/tasks/task.routes.js'),
+        import('./modules/audit/audit.routes.js'),
+        import('./modules/reports_engine/report.routes.js'),
+        import('./modules/print/print.routes.js'),
+        import('./modules/stores/store.routes.js'),
+        import('./modules/upload/upload.routes.js'),
+        import('./modules/dashboard/dashboard.routes.js'),
+        import('./modules/suggestions/suggestion.routes.js'),
+        import('./system/system.routes.js'),
+        import('./modules/public/public-catalog.routes.js'),
+        import('./modules/pdv_v2/pdv.routes.js'),
+        import('./modules/trial/trial.routes.js'),
+    ]);
 
-// ============================
-// ROTAS PÚBLICAS - Portal do Cliente (Garantias + OS)
-// ============================
-app.get('/api/public/warranties', WarrantyController.getByToken);
-app.get('/api/public/os/:id', ServiceOrderController.getByPortalToken);
+    // Extract routes from modules (handle both default and named exports)
+    const authRoutes = authMod.authRoutes || authMod.default;
+    const clientRoutes = clientMod.clientRoutes || clientMod.default;
+    const serviceOrderRoutes = serviceOrderMod.serviceOrderRoutes || serviceOrderMod.default;
+    const osPhotoRoutes = osPhotoMod.osPhotoRoutes || osPhotoMod.default;
+    const productRoutes = productMod.productRoutes || productMod.default;
+    const cardMachineRoutes = cardMachineMod.cardMachineRoutes || cardMachineMod.default;
+    const saleRoutes = saleMod.saleRoutes || saleMod.default;
+    const deviceRoutes = deviceMod.deviceRoutes || deviceMod.default;
+    const devicePurchaseRoutes = devicePurchaseMod.devicePurchaseRoutes || devicePurchaseMod.default;
+    const deviceTradeInRoutes = deviceTradeInMod.deviceTradeInRoutes || deviceTradeInMod.default;
+    const deviceSaleRoutes = deviceSaleMod.deviceSaleRoutes || deviceSaleMod.default;
+    const deviceDemandRoutes = deviceDemandMod.deviceDemandRoutes || deviceDemandMod.default;
+    const cashRegisterRoutes = cashRegisterMod.cashRegisterRoutes || cashRegisterMod.default;
+    const financeRoutes = financeMod.financeRoutes || financeMod.default;
+    const employeeRoutes = employeeMod.employeeRoutes || employeeMod.default;
+    const goalRoutes = goalMod.goalRoutes || goalMod.default;
+    const teamRoutes = teamMod.default as any;
+    const warrantyRoutes = warrantyMod.warrantyRoutes || warrantyMod.default;
+    const quoteRoutes = quoteMod.quoteRoutes || quoteMod.default;
+    const taskRoutes = taskMod.taskRoutes || taskMod.default;
+    const auditRoutes = auditMod.default as any;
+    const reportRoutes = reportMod.default as any;
+    const printRoutes = printMod.default as any;
+    const storeRoutes = storeMod.storeRoutes || storeMod.default;
+    const uploadRoutes = uploadMod.uploadRoutes || uploadMod.default;
+    const dashboardRoutes = dashboardMod.dashboardRoutes || dashboardMod.default;
+    const suggestionRoutes = suggestionMod.default as any;
+    const systemRoutes = systemMod.systemRoutes || systemMod.default;
+    const publicCatalogRoutes = publicCatalogMod.publicCatalogRoutes || publicCatalogMod.default;
+    const pdvRoutesV2 = pdvMod.pdvRoutesV2 || pdvMod.default;
+    const trialRoutes = trialMod.trialRoutes || trialMod.default;
 
+    // Register all routes
+    app.use('/api/auth', authRoutes);
+    app.use('/api/clients', clientRoutes);
+    app.use('/api/service-orders', serviceOrderRoutes);
+    app.use('/api/os-photos', osPhotoRoutes);
+    app.use('/api/products', productRoutes);
+    app.use('/api/card-machines', cardMachineRoutes);
+    app.use('/api/sales', saleRoutes);
+    app.use('/api/devices', deviceRoutes);
+    app.use('/api/device-purchases', devicePurchaseRoutes);
+    app.use('/api/device-tradeins', deviceTradeInRoutes);
+    app.use('/api/device-sales', deviceSaleRoutes);
+    app.use('/api/device-demands', deviceDemandRoutes);
+    app.use('/api/cash-registers', cashRegisterRoutes);
+    app.use('/api/audit', auditRoutes);
+    app.use('/api/reports', reportRoutes);
+    app.use(['/api/financial', '/api/finances'], financeRoutes);
+    app.use('/api/employees', employeeRoutes);
+    app.use('/api/goals', goalRoutes);
+    app.use('/api/teams', teamRoutes);
+    app.use('/api/warranties', warrantyRoutes);
+    app.use('/api/quotes', quoteRoutes);
+    app.use('/api/tasks', taskRoutes);
+    app.use('/api/suggestions', suggestionRoutes);
+    app.use('/api/print', printRoutes);
+    app.use('/api/stores', storeRoutes);
+    app.use('/api/upload', uploadRoutes);
+    app.use('/api/dashboard', dashboardRoutes);
+    app.use('/api/system', systemRoutes);
+    app.use('/api/public/catalogo', publicCatalogRoutes);
+    app.use('/api/pdv_v2', pdvRoutesV2);
+    app.use('/api/trial', trialRoutes);
 
-// ============================
-// 404 HANDLER
-// ============================
-app.use((_req, res) => {
-    res.status(404).json({
-        success: false,
-        error: {
-            code: 'NOT_FOUND',
-            message: 'Route not found',
-        },
+    logger.info('All routes loaded successfully');
+
+    // ============================
+    // 404 HANDLER
+    // ============================
+    app.use((_req, res) => {
+        res.status(404).json({
+            success: false,
+            error: {
+                code: 'NOT_FOUND',
+                message: 'Route not found',
+            },
+        });
     });
-});
 
-// ============================
-// ERROR HANDLER (global)
-// ============================
+    // ============================
+    // ERROR HANDLER (global)
+    // ============================
+    app.use(errorHandler);
+}
 
-app.use(errorHandler);
-
-export { app };
+// Exportar função de setup para ser chamada pelo server.ts
+export { app, setupRoutes };
