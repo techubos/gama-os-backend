@@ -12,6 +12,8 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
         'dashboard:*',
         'clients:*',
         'service_orders:*',
+        'os:read',
+        'os:create',
         'warranties:*',
         'products:*',
         'inventory:*',
@@ -22,12 +24,15 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
         'reports:*',
         'settings:*',
         'tasks:*',
+        'suggestions:*',
         'audit:read'
     ],
     MANAGER: [
         'dashboard:*',
         'clients:*',
         'service_orders:*',
+        'os:read',
+        'os:create',
         'warranties:*',
         'products:*',
         'inventory:*',
@@ -38,6 +43,7 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
         'reports:*',
         'settings:*',
         'tasks:*',
+        'suggestions:*',
         'audit:read'
     ],
     TECHNICIAN: [
@@ -48,6 +54,8 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
         'service_orders:read',
         'service_orders:update',
         'service_orders:status_update',
+        'os:read',
+        'os:create',
         'warranties:read',
         'warranties:create',
         'tasks:read',
@@ -62,6 +70,8 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
         'service_orders:read',
         'service_orders:update',
         'service_orders:status_update',
+        'os:read',
+        'os:create',
         'warranties:read',
         'warranties:create',
         'sales:*',
@@ -106,7 +116,10 @@ export const ROLE_PERMISSIONS: Record<string, string[]> = {
         'service_orders:read',
         'products:read',
         'reports:read',
-        'budgets:read',
-        'suggestions:view'
+        'suggestions:read',
+        'suggestions:create',
+        'suggestions:view',
+        'suggestions:vote',
+        'os:read'
     ]
 };

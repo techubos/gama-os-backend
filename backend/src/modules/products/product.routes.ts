@@ -4,6 +4,7 @@ import { prisma } from '../../config/database.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { validateBody, validateQuery } from '../../middleware/validate.js';
 import { createProductSchema, updateProductSchema, listProductsSchema, stockEntrySchema, listMovementsSchema } from './product.schemas.js';
+import { AuthenticatedRequest } from '../../types/index.js';
 
 const router = Router();
 
@@ -14,8 +15,17 @@ router.get('/movements', requirePermission('products:read'), validateQuery(listM
 router.get('/critical', requirePermission('products:read'), ProductController.getCriticalProducts);
 router.get('/public', async (req, res) => {
     try {
+        // Security: storeId vem do token JWT (injectTenant), não do query param
+        // Isso impede que um usuário veja produtos de outra loja
+        const authReq = req as AuthenticatedRequest;
+        const storeId = authReq.storeId;
+
+        if (!storeId) {
+            return res.status(400).json({ success: false, error: 'storeId não encontrado' });
+        }
+
         const products = await prisma.product.findMany({
-            where: { showOnline: true },
+            where: { storeId, showOnline: true },
             select: { id: true, name: true, description: true, salePrice: true, category: true, imageUrl: true }
         });
         res.json({ success: true, data: products });
