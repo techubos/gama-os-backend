@@ -328,7 +328,7 @@ async function setupRoutes() {
     const systemRoutes = systemMod.systemRoutes || systemMod.default;
     const publicCatalogRoutes = publicCatalogMod.publicCatalogRoutes || publicCatalogMod.default;
     const pdvRoutesV2 = pdvMod.pdvRoutesV2 || pdvMod.default;
-    const trialRoutes = trialMod.trialRoutes || trialMod.default;
+    const trialRoutes = trialMod.default as any;
 
     // Register all routes
     app.use('/api/auth', authRoutes);

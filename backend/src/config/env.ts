@@ -20,6 +20,7 @@ export const env = {
     LOG_LEVEL: process.env.LOG_LEVEL || 'info',
     FORCE_SECURE_COOKIES: process.env.FORCE_SECURE_COOKIES === 'true',
     SENTRY_DSN: process.env.SENTRY_DSN || '',
+    PUBLIC_WEB_URL: process.env.PUBLIC_WEB_URL || 'http://localhost:3000',
 } as const;
 
 // Validação de variáveis obrigatórias
