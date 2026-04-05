@@ -8,14 +8,42 @@ import { AppError } from '../../utils/errors.js';
 import { logger } from '../../config/logger.js';
 import { TRIAL_DAYS } from '../../config/plans.js';
 
+// ============================================================
+// CONSTANTS
+// ============================================================
 const TOKEN_EXPIRY_HOURS = 24;
+const BCRYPT_ROUNDS = 10;
+const SLUG_MAX_RETRIES = 10;
 
+// ============================================================
+// TYPES
+// ============================================================
+export interface CreateTrialResult {
+  store: { id: string; slug: string };
+  trialLead: { id: string; email: string; name: string };
+  confirmationToken: string;
+}
+
+export interface ConfirmEmailResult {
+  alreadyConfirmed: boolean;
+  storeSlug?: string;
+}
+
+export interface ResendConfirmationResult {
+  sent: boolean;
+}
+
+// ============================================================
+// SERVICE
+// ============================================================
 export class TrialService {
   /**
    * Cria Store + User OWNER + TrialLead em transação atômica.
    * Envia e-mail de confirmação (console).
+   *
+   * @throws {AppError} EMAIL_EXISTS - se e-mail já está cadastrado
    */
-  static async createTrial(input: CreateTrialInput & { password: string }) {
+  static async createTrial(input: CreateTrialInput & { password: string }): Promise<CreateTrialResult> {
     const {
       name,
       whatsapp,
@@ -78,9 +106,9 @@ export class TrialService {
       });
 
       // Hash senha
-      const passwordHash = await bcrypt.hash(password, 10);
+      const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
-      // Criar User OWNER
+      // Criar User OWNER com todas as permissões
       await tx.user.create({
         data: {
           storeId: store.id,
@@ -124,7 +152,7 @@ export class TrialService {
       return { store, trialLead, confirmationToken };
     });
 
-    // 5. Enviar e-mail de confirmação (console)
+    // 5. Enviar e-mail de confirmação (não bloqueia se falhar)
     try {
       await emailService.sendConfirmationEmail(
         result.trialLead.email,
@@ -132,7 +160,7 @@ export class TrialService {
         result.confirmationToken
       );
     } catch (error) {
-      // Não bloqueia o cadastro se e-mail falhar
+      // Não bloqueia o cadastro se e-mail falhar - será reenviado
       logger.error('[TrialService] Failed to send confirmation email', {
         error,
         email: result.trialLead.email,
@@ -151,11 +179,14 @@ export class TrialService {
   /**
    * Confirma e-mail via token.
    * Atualiza TrialLead + Store para ACTIVE.
+   *
+   * @throws {AppError} INVALID_TOKEN - token não encontrado
+   * @throws {AppError} TOKEN_EXPIRED - token expirado
+   * @throws {AppError} 500 - loja não encontrada (erro interno)
    */
-  static async confirmEmail(token: string) {
+  static async confirmEmail(token: string): Promise<ConfirmEmailResult> {
     const trialLead = await prisma.trialLead.findFirst({
       where: { confirmationToken: token },
-      include: { store: true },
     });
 
     if (!trialLead) {
@@ -167,21 +198,32 @@ export class TrialService {
     }
 
     if (trialLead.trialStatus === TrialStatus.ACTIVE) {
-      // Já confirmado — não fazer nada
       return { alreadyConfirmed: true };
     }
 
     const trialEndsAt = new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
 
+    // Buscar store para obter o slug (não usa include para evitar issues de relação)
+    const store = await prisma.store.findUnique({
+      where: { id: trialLead.storeId },
+      select: { id: true, slug: true },
+    });
+
+    if (!store) {
+      logger.error('[TrialService] Store not found for trial lead', {
+        trialLeadId: trialLead.id,
+        storeId: trialLead.storeId,
+      });
+      throw new AppError('Erro interno. Loja não encontrada.', 500);
+    }
+
     // Atualizar COM WHERE clause para garantir single-use do token
-    // Se outra requisição já atualizou, este update não afetará nenhuma row
     const [updatedLead] = await prisma.$transaction([
-      // Atualizar TrialLead — WHERE confirmationToken = token garante atomicidade
       prisma.trialLead.updateMany({
         where: {
           id: trialLead.id,
-          confirmationToken: token, // ✅ Token deve ser o mesmo para update funcionar
-          trialStatus: { not: TrialStatus.ACTIVE }, // Só atualiza se ainda não confirmou
+          confirmationToken: token,
+          trialStatus: { not: TrialStatus.ACTIVE },
         },
         data: {
           trialStatus: TrialStatus.ACTIVE,
@@ -192,7 +234,6 @@ export class TrialService {
           tokenExpiresAt: null,
         },
       }),
-      // Atualizar Store
       prisma.store.update({
         where: { id: trialLead.storeId },
         data: {
@@ -203,7 +244,7 @@ export class TrialService {
       }),
     ]);
 
-    // Se nenhuma row foi atualizada, significa que outra requisição já confirmou
+    // Se nenhuma row foi atualizada, outra requisição já confirmou
     if (updatedLead.count === 0) {
       logger.warn('[TrialService] Confirm token race condition detected', { token });
       return { alreadyConfirmed: true };
@@ -214,25 +255,24 @@ export class TrialService {
       email: trialLead.email,
     });
 
-    return { alreadyConfirmed: false, storeSlug: trialLead.store.slug };
+    return { alreadyConfirmed: false, storeSlug: store.slug };
   }
 
   /**
    * Reenvia e-mail de confirmação.
+   * Retorna sempre { sent: true } para não revelar se e-mail existe.
+   *
+   * @throws {AppError} 500 - erro ao enviar e-mail
    */
-  static async resendConfirmation(email: string) {
+  static async resendConfirmation(email: string): Promise<ResendConfirmationResult> {
     const normalizedEmail = email.toLowerCase().trim();
 
     const trialLead = await prisma.trialLead.findFirst({
       where: { email: normalizedEmail },
     });
 
-    if (!trialLead) {
-      // Não revelar se e-mail existe
-      return { sent: true };
-    }
-
-    if (trialLead.trialStatus !== TrialStatus.PENDING) {
+    // Não revelar se e-mail existe
+    if (!trialLead || trialLead.trialStatus !== TrialStatus.PENDING) {
       return { sent: true };
     }
 
@@ -272,10 +312,8 @@ export class TrialService {
   private static async generateUniqueSlug(base: string): Promise<string> {
     let slug = base;
     let counter = 1;
-    const MAX_RETRIES = 10;
 
-    while (counter <= MAX_RETRIES) {
-      // Use raw query to bypass tenant guard (no storeId available during trial registration)
+    while (counter <= SLUG_MAX_RETRIES) {
       const existing = await prisma.$queryRaw<{ id: string }[]>`
         SELECT id FROM "Store" WHERE slug = ${slug} LIMIT 1
       `;
@@ -284,7 +322,7 @@ export class TrialService {
       counter++;
     }
 
-    // Fallback: usar timestamp como sufixo (garantido único)
+    // Fallback: timestamp é garantido único
     logger.warn('[TrialService] Slug collision after max retries, using timestamp fallback');
     return `${base}-${Date.now()}`;
   }
