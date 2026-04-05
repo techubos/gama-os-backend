@@ -36,7 +36,7 @@ export class ProductService {
                 where: { storeId, stock: { gt: 0 } }
             });
             conditions.push({
-                id: { in: allProducts.filter(p => p.stock <= p.minStock).map(p => p.id) }
+                id: { in: allProducts.filter((p: { stock: number; minStock: number; id: string }) => p.stock <= p.minStock).map((p: { id: string }) => p.id) }
             });
         }
 

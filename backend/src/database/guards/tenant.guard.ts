@@ -45,12 +45,12 @@ export const tenantGuard = {
                         ) && args?.where?.id;
 
                         if (isPortalTokenLookup) {
-                            logger.audit('TENANT_BYPASS: PortalToken lookup on Client', {
+                            logger.warn('TENANT_BYPASS: PortalToken lookup on Client', {
                                 model, operation
                             });
                         }
                         if (isStoreLookupById) {
-                            logger.audit('TENANT_BYPASS: Store lookup by ID', {
+                            logger.warn('TENANT_BYPASS: Store lookup by ID', {
                                 model, operation
                             });
                         }
