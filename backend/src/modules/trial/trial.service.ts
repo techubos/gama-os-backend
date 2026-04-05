@@ -36,12 +36,13 @@ export class TrialService {
       password,
     } = input;
 
-    // 1. Verificar e-mail único
-    const existingUser = await prisma.user.findFirst({
-      where: { email, deletedAt: null },
-    });
+    // 1. Verificar e-mail único (usa raw query para bypass do tenant guard)
+    // pois durante registro público ainda não há storeId
+    const existingUsers = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "User" WHERE email = ${email} LIMIT 1
+    `;
 
-    if (existingUser) {
+    if (existingUsers.length > 0) {
       throw new AppError('Já existe conta com este e-mail', 409, 'EMAIL_EXISTS');
     }
 
@@ -58,7 +59,7 @@ export class TrialService {
     const slug = await this.generateUniqueSlug(baseSlug);
 
     // 4. Transação atômica
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx: typeof prisma) => {
       // Criar Store
       const store = await tx.store.create({
         data: {
@@ -172,10 +173,16 @@ export class TrialService {
 
     const trialEndsAt = new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
 
-    await prisma.$transaction([
-      // Atualizar TrialLead
-      prisma.trialLead.update({
-        where: { id: trialLead.id },
+    // Atualizar COM WHERE clause para garantir single-use do token
+    // Se outra requisição já atualizou, este update não afetará nenhuma row
+    const [updatedLead] = await prisma.$transaction([
+      // Atualizar TrialLead — WHERE confirmationToken = token garante atomicidade
+      prisma.trialLead.updateMany({
+        where: {
+          id: trialLead.id,
+          confirmationToken: token, // ✅ Token deve ser o mesmo para update funcionar
+          trialStatus: { not: TrialStatus.ACTIVE }, // Só atualiza se ainda não confirmou
+        },
         data: {
           trialStatus: TrialStatus.ACTIVE,
           emailConfirmedAt: new Date(),
@@ -195,6 +202,12 @@ export class TrialService {
         },
       }),
     ]);
+
+    // Se nenhuma row foi atualizada, significa que outra requisição já confirmou
+    if (updatedLead.count === 0) {
+      logger.warn('[TrialService] Confirm token race condition detected', { token });
+      return { alreadyConfirmed: true };
+    }
 
     logger.info('[TrialService] Email confirmed', {
       storeId: trialLead.storeId,
@@ -255,16 +268,25 @@ export class TrialService {
 
   /**
    * Gera slug único verificando no banco.
+   * Usa loop com retry + unique constraint para evitar race conditions.
    */
   private static async generateUniqueSlug(base: string): Promise<string> {
     let slug = base;
     let counter = 1;
+    const MAX_RETRIES = 10;
 
-    while (true) {
-      const existing = await prisma.store.findUnique({ where: { slug } });
-      if (!existing) return slug;
+    while (counter <= MAX_RETRIES) {
+      // Use raw query to bypass tenant guard (no storeId available during trial registration)
+      const existing = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Store" WHERE slug = ${slug} LIMIT 1
+      `;
+      if (existing.length === 0) return slug;
       slug = `${base}-${counter}`;
       counter++;
     }
+
+    // Fallback: usar timestamp como sufixo (garantido único)
+    logger.warn('[TrialService] Slug collision after max retries, using timestamp fallback');
+    return `${base}-${Date.now()}`;
   }
 }

@@ -65,7 +65,7 @@ export const authLimiter = rateLimit({
 export const loginLimiter = rateLimit({
     ...commonConfig,
     windowMs: 15 * 60 * 1000, // 15 minutos
-    max: process.env.NODE_ENV === 'development' ? 100 : 5,
+    max: 5, // 5 tentativas / 15min - mesmo em dev, brute-force não é aceitável
     store: new RedisStore({
         // @ts-expect-error - RedisStore expects ioredis compatible client
         sendCommand: (...args: string[]) => redis.call(...args),
@@ -107,7 +107,7 @@ export const publicLimiter = rateLimit({
 export const apiLimiter = rateLimit({
     ...commonConfig,
     windowMs: 60 * 1000,
-    max: process.env.NODE_ENV === 'development' ? 1000 : 300,
+    max: parseInt(process.env.API_RATE_LIMIT || '300'), // 300/min em prod, configurável via env
     store: new RedisStore({
         // @ts-expect-error - RedisStore expects ioredis compatible client
         sendCommand: (...args: string[]) => redis.call(...args),
@@ -159,3 +159,21 @@ export const loginRateLimit = loginLimiter; // login usa o limiter estrito
 export const apiRateLimit = apiLimiter;
 export const financialRateLimit = apiLimiter;
 export const reportsRateLimit = adminLimiter;
+
+// 6. TRIAL CONFIRM — limite estrito para prevenir brute-force de token (10/min per IP)
+// Tokens são UUID v4 (122 bits), mas mesmo assim limitamos para evitar ataques de força
+export const trialConfirmLimiter = rateLimit({
+    ...commonConfig,
+    windowMs: 60 * 1000,
+    max: 10,
+    store: new RedisStore({
+        // @ts-expect-error - RedisStore expects ioredis compatible client
+        sendCommand: (...args: string[]) => redis.call(...args),
+        prefix: 'rl:trial:confirm:',
+    }),
+    keyGenerator: (req) => req.ip || 'unknown-ip',
+    message: {
+        success: false,
+        error: { code: 'RATE_LIMIT_EXCEEDED', message: 'Muitas tentativas. Tente novamente em 1 minuto.' }
+    }
+});

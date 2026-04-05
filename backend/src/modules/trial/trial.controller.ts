@@ -30,10 +30,22 @@ export class TrialController {
 
       const userAgent = req.headers['user-agent'] || undefined;
 
-      const utmSource = (req.query.utm_source as string) || validation.data.utmSource;
-      const utmMedium = (req.query.utm_medium as string) || validation.data.utmMedium;
-      const utmCampaign = (req.query.utm_campaign as string) || validation.data.utmCampaign;
-      const utmContent = (req.query.utm_content as string) || validation.data.utmContent;
+      // Sanitizar UTMs para prevnir XSS — escapar caracteres especiais HTML
+      const sanitize = (str: string | undefined): string | undefined => {
+        if (!str) return undefined;
+        return str
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;')
+          .substring(0, 255); // Garantir maxLength
+      };
+
+      const utmSource = sanitize(req.query.utm_source as string) || validation.data.utmSource;
+      const utmMedium = sanitize(req.query.utm_medium as string) || validation.data.utmMedium;
+      const utmCampaign = sanitize(req.query.utm_campaign as string) || validation.data.utmCampaign;
+      const utmContent = sanitize(req.query.utm_content as string) || validation.data.utmContent;
 
       const result = await TrialService.createTrial({
         ...validation.data,
@@ -63,18 +75,18 @@ export class TrialController {
       const { token } = req.params;
 
       if (!token || typeof token !== 'string') {
-        throw new AppError('Token inválido', 400, 'INVALID_TOKEN');
+        // Redirecionar para página de erro em vez de retornar JSON
+        return res.redirect('/cadastro/confirmar-email?error=invalid_token');
       }
 
       const result = await TrialService.confirmEmail(token);
 
-      if (result.alreadyConfirmed) {
-        return res.redirect('/onboarding');
-      }
-
-      res.redirect('/onboarding');
+      // Sucesso — redirecionar para onboarding
+      return res.redirect('/onboarding');
     } catch (error) {
-      next(error);
+      // Redirecionar para página de erro com mensagem apropriada
+      const errorMessage = error instanceof AppError ? error.message : 'token_invalido';
+      return res.redirect(`/cadastro/confirmar-email?error=${encodeURIComponent(errorMessage)}`);
     }
   }
 

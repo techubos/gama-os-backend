@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/database.js';
 import { AuthenticatedRequest } from '../types/index.js';
 import { TrialStatus } from '../types/trial.js';
+import { logger } from '../config/logger.js';
 
 /**
  * Paths that are allowed even with PENDING/EXPIRED/CANCELLED status.
@@ -82,6 +83,14 @@ export async function trialGuard(
         return next();
     }
   } catch (error) {
-    next();
+    // ❌ SE DB FALHAR, NEGAR ACESSO — segurança primeiro
+    logger.error('[TrialGuard] Erro ao verificar status do trial', { error, storeId: authReq.storeId });
+    res.status(503).json({
+      success: false,
+      error: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Serviço temporariamente indisponível. Tente novamente em alguns minutos.',
+      },
+    });
   }
 }

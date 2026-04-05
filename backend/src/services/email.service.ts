@@ -25,19 +25,21 @@ export class EmailService {
 
   private sendViaConsole(options: EmailOptions): void {
     logger.info('[EMAIL] Mock email sent', {
-      to: options.to,
+      to: options.to.replace(/(.{2}).*(@.+)/, '$1***$2'), // Mascarar email
       subject: options.subject,
       htmlLength: options.html.length,
     });
     console.log('\n========== [EMAIL] ==========');
-    console.log(`To: ${options.to}`);
+    console.log(`To: ${options.to.replace(/(.{2}).*(@.+)/, '$1***$2')}`);
     console.log(`Subject: ${options.subject}`);
-    console.log(`Body:\n${options.html}`);
+    console.log(`Body: [HTML REDACTED FOR LOGS]`);
     console.log('=============================\n');
   }
 
   private async sendViaResend(options: EmailOptions): Promise<void> {
-    const { Resend } = await import('resend');
+    // @ts-ignore - resend is optional, only used when EMAIL_PROVIDER=resend
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { Resend } = require('resend');
     const resend = new Resend(process.env.RESEND_API_KEY);
     const { data, error } = await resend.emails.send({
       from: process.env.EMAIL_FROM || 'GAMA OS <noreply@gamaos.com.br>',
@@ -60,9 +62,16 @@ export class EmailService {
     token: string
   ): Promise<void> {
     const confirmUrl = `${env.PUBLIC_WEB_URL}/cadastro/confirmar/${token}`;
+    // Sanitizar nome para prevnir XSS em emails HTML
+    const safeName = name
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2>Olá ${name}!</h2>
+        <h2>Olá ${safeName}!</h2>
         <p>Você iniciou seu trial de 14 dias no <strong>GAMA OS</strong>.</p>
         <p>Para ativar sua conta, clique no botão abaixo:</p>
         <p style="text-align: center; margin: 30px 0;">

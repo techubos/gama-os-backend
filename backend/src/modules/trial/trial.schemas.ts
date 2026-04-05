@@ -80,10 +80,10 @@ export const createTrialSchema = z.object({
     .optional()
     .transform((v) => (v && v.trim() ? v.trim().toUpperCase() : undefined)),
 
-  utmSource: z.string().optional(),
-  utmMedium: z.string().optional(),
-  utmCampaign: z.string().optional(),
-  utmContent: z.string().optional(),
+  utmSource: z.string().max(255).optional(),
+  utmMedium: z.string().max(255).optional(),
+  utmCampaign: z.string().max(255).optional(),
+  utmContent: z.string().max(255).optional(),
 
   ipAddress: z.string().optional(),
   userAgent: z.string().optional(),
@@ -92,7 +92,11 @@ export const createTrialSchema = z.object({
     .string()
     .min(8, 'Senha precisa de pelo menos 8 caracteres')
     .max(128)
-    .regex(/^[^\s]+$/, 'Senha não pode conter espaços'),
+    .regex(/^[^\s]+$/, 'Senha não pode conter espaços')
+    .regex(/[A-Z]/, 'Senha precisa de pelo menos 1 letra maiúscula')
+    .regex(/[a-z]/, 'Senha precisa de pelo menos 1 letra minúscula')
+    .regex(/[0-9]/, 'Senha precisa de pelo menos 1 número')
+    .regex(/[!@#$%^&*(),.?":{}|<>]/, 'Senha precisa de pelo menos 1 caractere especial'),
 });
 
 export const resendConfirmationSchema = z.object({
