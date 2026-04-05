@@ -528,6 +528,7 @@ model Product {
   @@index([storeId, barcode])
   @@index([storeId, sku])
   @@index([storeId, name])
+  @@index([storeId, isOnDemand, allowNegative]) // Low stock query optimization
 }
 
 model DeviceUnit {

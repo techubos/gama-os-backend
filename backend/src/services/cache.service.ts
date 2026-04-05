@@ -1,21 +1,14 @@
-import Redis from 'ioredis';
-import { env } from '../config/env.js';
+import { redis } from '../config/redis.js';
 import { logger } from '../config/logger.js';
 import { cacheHitsTotal, cacheMissesTotal } from '../monitoring/metrics.js';
 
 class CacheService {
-    private redis: Redis;
-
-    constructor() {
-        this.redis = new Redis(env.REDIS_URL);
-    }
-
     /**
      * Recupera um valor do cache
      */
     async getCache<T>(key: string): Promise<T | null> {
         try {
-            const data = await this.redis.get(key);
+            const data = await redis.get(key);
 
             if (data) {
                 cacheHitsTotal.inc();
@@ -35,7 +28,7 @@ class CacheService {
      */
     async setCache(key: string, value: any, ttl: number = 60): Promise<void> {
         try {
-            await this.redis.set(key, JSON.stringify(value), 'EX', ttl);
+            await redis.set(key, JSON.stringify(value), 'EX', ttl);
         } catch (error) {
             console.error(`[CacheService] Erro ao salvar chave ${key}:`, error);
         }
@@ -52,9 +45,9 @@ class CacheService {
                 // Itera com cursor até encontrar todas as chaves匹配padrão
                 const keysToDelete: string[] = [];
                 let cursor = '0';
-                
+
                 do {
-                    const [nextCursor, foundKeys] = await this.redis.scan(
+                    const [nextCursor, foundKeys] = await redis.scan(
                         cursor,
                         'MATCH',
                         key,
@@ -64,12 +57,12 @@ class CacheService {
                     cursor = nextCursor;
                     keysToDelete.push(...foundKeys);
                 } while (cursor !== '0');
-                
+
                 if (keysToDelete.length > 0) {
-                    await this.redis.del(...keysToDelete);
+                    await redis.del(...keysToDelete);
                 }
             } else {
-                await this.redis.del(key);
+                await redis.del(key);
             }
         } catch (error) {
             console.error(`[CacheService] Erro ao invalidar chave ${key}:`, error);
@@ -101,7 +94,7 @@ class CacheService {
             sortedFilters[key] = cleanFilters[key];
         }
 
-        const serializedFilters = Object.keys(sortedFilters).length > 0 
+        const serializedFilters = Object.keys(sortedFilters).length > 0
             ? Buffer.from(JSON.stringify(sortedFilters)).toString('base64')
             : 'all';
 

@@ -24,13 +24,54 @@ export interface PrintOptions {
  */
 const PDF_GENERATION_TIMEOUT_MS = 30000;
 
+/**
+ * Browser Pool - Singleton para reutilizar instância do Puppeteer
+ *
+ * Evita criar novo browser (150-300MB) a cada requisição.
+ * O browser é reutilizado entre requisições, fechando apenas pages.
+ */
+let browserInstance: any = null;
+let browserCreatedAt: number = 0;
+const BROWSER_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutos - recria browser periodicamente
+
 export class PrintService {
     private static async getBrowser() {
         const puppeteer = await import('puppeteer');
-        return await puppeteer.default.launch({
-            headless: true,
-            args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-        });
+
+        // Verificar se há browser existente válido
+        if (browserInstance && browserCreatedAt > 0) {
+            const browserAge = Date.now() - browserCreatedAt;
+            const isConnected = browserInstance.connected;
+
+            // Recriar se muito antigo ou desconectado
+            if (browserAge > BROWSER_MAX_AGE_MS || !isConnected) {
+                logger.info('[PrintService] Browser pool: closing old browser, creating new one');
+                try {
+                    await browserInstance.close();
+                } catch (e) {
+                    // Ignora erro ao fechar
+                }
+                browserInstance = null;
+            }
+        }
+
+        // Criar novo browser se necessário
+        if (!browserInstance) {
+            browserInstance = await puppeteer.default.launch({
+                headless: true,
+                args: [
+                    '--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-dev-shm-usage',
+                    '--disable-gpu',
+                    '--single-process' // Reduz memory usage
+                ]
+            });
+            browserCreatedAt = Date.now();
+            logger.info('[PrintService] Browser pool: new browser launched');
+        }
+
+        return browserInstance;
     }
 
     static async generatePDF(html: string, options: PrintOptions): Promise<Buffer> {
@@ -314,22 +355,17 @@ export class PrintService {
     }
 
     static async getShoppingListPrintData(storeId: string) {
-        const products = await prisma.product.findMany({
-            where: {
-                storeId,
-                stock: { lte: prisma.product.fields.minStock }
-            },
-            take: 1000
-        });
-
-        // Actually, let's just fetch all products of the store and filter in memory for simplicity or use a raw query
-        // But better:
-        const allProducts = await prisma.product.findMany({
-            where: { storeId },
-            take: 1000
-        });
-
-        const lowStock = allProducts.filter((p: any) => p.stock <= p.minStock);
+        // Use raw query to filter products where stock <= minStock
+        // This is more efficient than fetching all and filtering in memory
+        const lowStock = await prisma.$queryRaw<any[]>`
+            SELECT id, name, sku, stock, "minStock", "salePrice", "costPrice"
+            FROM "Product"
+            WHERE "storeId" = ${storeId}
+              AND "stock" <= "minStock"
+              AND "isOnDemand" = false
+            ORDER BY "stock" ASC
+            LIMIT 1000
+        `;
 
         const store = await prisma.store.findUnique({
             where: { id: storeId }
