@@ -1,6 +1,7 @@
 import { prisma } from '../config/database.js';
 import { logger } from '../config/logger.js';
 import crypto from 'crypto';
+import { SecurityEventType } from '@prisma/client';
 
 /**
  * SecurityAuditService — Para eventos de segurança cross-tenant.
@@ -27,7 +28,7 @@ export class SecurityAuditService {
 
             await prisma.securityEvent.create({
                 data: {
-                    eventType: 'AUTH_FAILURE',
+                    eventType: SecurityEventType.AUTH_FAILURE,
                     emailHash,
                     storeSlug: params.storeSlug || null,
                     reason: params.reason,
@@ -62,7 +63,7 @@ export class SecurityAuditService {
         try {
             await prisma.securityEvent.create({
                 data: {
-                    eventType: 'TOKEN_REPLAY_SUSPECTED',
+                    eventType: SecurityEventType.TOKEN_REPLAY_SUSPECTED,
                     tokenHash: hashString(params.tokenHash),
                     userId: params.userId || null,
                     storeId: params.storeId || null,
@@ -93,7 +94,7 @@ export class SecurityAuditService {
         try {
             await prisma.securityEvent.create({
                 data: {
-                    eventType: 'BRUTE_FORCE_DETECTED',
+                    eventType: SecurityEventType.BRUTE_FORCE_DETECTED,
                     emailHash: params.emailHash,
                     reason: `Detected ${params.attemptCount} attempts in ${params.windowMinutes} minutes`,
                     ipAddress: params.ipAddress,

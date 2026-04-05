@@ -1540,3 +1540,35 @@ enum TrialStatus {
   CONVERTED
   CANCELLED
 }
+
+enum SecurityEventType {
+  AUTH_FAILURE
+  TOKEN_REPLAY_SUSPECTED
+  BRUTE_FORCE_DETECTED
+  SUSPICIOUS_ACTIVITY
+  INVALID_TOKEN_USE
+  XSS_ATTEMPT
+  SQL_INJECTION_ATTEMPT
+  RATE_LIMIT_EXCEEDED
+}
+
+model SecurityEvent {
+  id          String           @id @default(cuid())
+  eventType   SecurityEventType
+  emailHash   String?
+  storeSlug   String?
+  reason      String?
+  ipAddress   String?
+  userAgent   String?
+  metadata    Json?
+  tokenHash   String?
+  userId      String?
+  storeId     String?
+  createdAt   DateTime         @default(now()) @db.Timestamp(6)
+
+  @@index([eventType])
+  @@index([emailHash])
+  @@index([ipAddress])
+  @@index([createdAt])
+  @@index([storeId])
+}
