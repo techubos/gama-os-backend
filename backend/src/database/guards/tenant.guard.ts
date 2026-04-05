@@ -44,6 +44,10 @@ export const tenantGuard = {
                             operation === 'findUnique' || operation === 'findFirst'
                         ) && args?.where?.id;
 
+                        // Exceção para Store.create: Trial registration cria Store sem storeId
+                        // pois é a primeira entidade (raiz) sendo criada
+                        const isStoreCreate = model === 'Store' && operation === 'create';
+
                         if (isPortalTokenLookup) {
                             logger.warn('TENANT_BYPASS: PortalToken lookup on Client', {
                                 model, operation
@@ -51,6 +55,11 @@ export const tenantGuard = {
                         }
                         if (isStoreLookupById) {
                             logger.warn('TENANT_BYPASS: Store lookup by ID', {
+                                model, operation
+                            });
+                        }
+                        if (isStoreCreate) {
+                            logger.warn('TENANT_BYPASS: Store.create for trial registration', {
                                 model, operation
                             });
                         }
@@ -67,7 +76,7 @@ export const tenantGuard = {
                                 (v: any) => v && typeof v === 'object' && !Array.isArray(v) && v.storeId
                             ));
 
-                        if (!hasStoreId && !isPortalTokenLookup && !isStoreLookupById) {
+                        if (!hasStoreId && !isPortalTokenLookup && !isStoreLookupById && !isStoreCreate) {
                             logger.error(`TENANT_GUARD: Missing storeId in ${model}.${operation}`, {
                                 operation,
                                 model,

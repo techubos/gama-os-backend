@@ -27,9 +27,10 @@ async function boot() {
 
         // 4. Carregar App e Rotas
         console.log('[DEBUG] Iniciando carregamento do app.ts...');
-        const { app } = await import('./app.js');
+        const { app, setupRoutes } = await import('./app.js');
         console.log('[DEBUG] app.js carregado com sucesso');
         console.log('[DEBUG] app.js carregado com sucesso');
+        await setupRoutes();
         logger.info('App and Routes loaded');
 
         // 5. Carregar Periféricos (Listeners, Workers, Schedulers)

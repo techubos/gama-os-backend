@@ -264,7 +264,7 @@ async function setupRoutes() {
         pdvMod,
         trialMod,
     ] = await Promise.all([
-        import('./modules/auth/auth.routes.js'),
+        console.log('[DEBUG] Starting route imports...') || import('./modules/auth/auth.routes.js'),
         import('./modules/clients/client.routes.js'),
         import('./modules/service-orders/service-order.routes.js'),
         import('./modules/service-orders/os-photo.routes.js'),
