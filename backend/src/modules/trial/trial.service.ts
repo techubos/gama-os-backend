@@ -225,7 +225,6 @@ export class TrialService {
 
     const trialLead = await prisma.trialLead.findFirst({
       where: { email: normalizedEmail },
-      include: { store: true },
     });
 
     if (!trialLead) {
