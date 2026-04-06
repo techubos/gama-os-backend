@@ -10,13 +10,23 @@ export class FinancialEngineV2 {
         payments: PdvPaymentV2[],
         globalDiscountPct: number,
         tradeInValue: number,
-        productCosts: Record<string, number>
+        productCosts: Record<string, number>,
+        productsMap?: Record<string, { salePrice: number; costPrice: number }>
     }): PdvCalculationResultV2 {
         let subtotal = 0;
         let totalCost = 0;
         let totalQty = 0;
 
         const itemsDetailed = input.items.map(item => {
+            // CRITICAL: Validate unitPrice against server-side salePrice to prevent price manipulation
+            if (!item.productId.startsWith('custom-') && input.productsMap) {
+                const dbProduct = input.productsMap[item.productId];
+                if (!dbProduct) throw new Error(`Product ${item.productId} not found`);
+                if (item.unitPrice !== dbProduct.salePrice) {
+                    throw new Error(`Price manipulation detected for product ${item.productId}`);
+                }
+            }
+
             const itemSubtotal = item.unitPrice * item.quantity;
             const itemDiscount = MonetaryUtil.roundCents(itemSubtotal * (item.discount / 100));
             const itemTotal = itemSubtotal - itemDiscount;

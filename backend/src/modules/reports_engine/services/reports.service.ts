@@ -1,5 +1,6 @@
 import { prisma } from '../../../config/database.js';
 import { cacheService } from '../../../services/cache.service.js';
+import { z } from 'zod';
 import { SalesEngine } from '../engines/sales.engine.js';
 import { FinancesEngine } from '../engines/finances.engine.js';
 import { OSEngine } from '../engines/os.engine.js';
@@ -16,6 +17,36 @@ import {
     BusinessHealthReport,
     ReportAlert
 } from '../types/reports.types.js';
+
+// Zod schemas for input validation (whitelist approach)
+const createAlertSchema = z.object({
+    name: z.string().min(1).max(255),
+    metric: z.enum(['SALES_REVENUE', 'SALES_COUNT', 'OS_OPENED', 'OS_CLOSED', 'TICKET_AVERAGE', 'PROFIT_MARGIN', 'CONVERSION_RATE', 'CUSTOMER_RETENTION', 'TOP_PRODUCTS', 'TOP_SELLERS']),
+    condition: z.enum(['LESS_THAN', 'GREATER_THAN', 'EQUAL_TO']),
+    value: z.number().finite(),
+    notifyVia: z.string().min(1),
+    isActive: z.boolean().optional(),
+});
+
+const createScheduleSchema = z.object({
+    name: z.string().min(1).max(255),
+    reportType: z.enum(['SALES', 'INVENTORY', 'FINANCIAL', 'OS_SUMMARY', 'COMMISSION', 'CUSTOMER_ANALYSIS', 'PRODUCT_PERFORMANCE', 'EMPLOYEE_PERFORMANCE', 'CUSTOM']),
+    format: z.enum(['PDF', 'EXCEL', 'CSV', 'HTML']),
+    frequency: z.enum(['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']),
+    dayOfWeek: z.number().int().min(0).max(6).optional(),
+    dayOfMonth: z.number().int().min(1).max(31).optional(),
+    time: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'Invalid time format (HH:MM)'),
+    recipients: z.array(z.string()).default([]),
+    isActive: z.boolean().optional(),
+});
+
+const createSavedReportSchema = z.object({
+    name: z.string().min(1).max(255),
+    description: z.string().max(1000).optional(),
+    module: z.string().min(1),
+    config: z.record(z.any()).default({}),
+    isFavorite: z.boolean().optional(),
+});
 
 export class ReportsService {
     static async getSalesOverview(storeId: string, startDate?: string, endDate?: string): Promise<SalesOverview> {
@@ -236,9 +267,10 @@ export class ReportsService {
         return await prisma.reportAlert.findMany({ where: { storeId }, take: 100 });
     }
 
-    static async createAlert(storeId: string, userId: string, data: any) {
+    static async createAlert(storeId: string, userId: string, data: unknown) {
+        const validated = createAlertSchema.parse(data);
         return await prisma.reportAlert.create({
-            data: { ...data, storeId, userId }
+            data: { ...validated, storeId, userId }
         });
     }
 
@@ -251,9 +283,10 @@ export class ReportsService {
         return await prisma.scheduledReport.findMany({ where: { storeId }, take: 100 });
     }
 
-    static async createSchedule(storeId: string, userId: string, data: any) {
+    static async createSchedule(storeId: string, userId: string, data: unknown) {
+        const validated = createScheduleSchema.parse(data);
         return await prisma.scheduledReport.create({
-            data: { ...data, storeId, userId }
+            data: { ...validated, storeId, userId }
         });
     }
 
@@ -270,9 +303,10 @@ export class ReportsService {
         });
     }
 
-    static async createSavedReport(storeId: string, userId: string, data: any) {
+    static async createSavedReport(storeId: string, userId: string, data: unknown) {
+        const validated = createSavedReportSchema.parse(data);
         return await prisma.savedReport.create({
-            data: { ...data, storeId, userId }
+            data: { ...validated, storeId, userId }
         });
     }
 

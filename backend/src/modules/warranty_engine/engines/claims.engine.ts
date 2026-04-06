@@ -13,6 +13,11 @@ export class ClaimsEngine {
         if (warranty.status !== 'ACTIVE') throw new AppError('Garantia não está ativa');
 
         return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // 0. Travar a linha da garantia para evitar race conditions
+            await tx.$executeRaw`
+                SELECT 1 FROM "Warranty" WHERE id = ${warrantyId} FOR UPDATE
+            `;
+
             // 1. Criar registro de claim
             const claim = await tx.warrantyClaim.create({
                 data: {

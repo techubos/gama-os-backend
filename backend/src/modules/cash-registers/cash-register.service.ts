@@ -202,20 +202,41 @@ export class CashRegisterService {
     }
 
     static async open(storeId: string, operatorId: string, input: OpenCashRegisterInput) {
-        // Verificar se já existe um caixa aberto
-        const existing = await this.getCurrent(storeId, operatorId);
-        if (existing) {
-            throw new ConflictError('Este operador já possui um caixa aberto.');
-        }
+        // ✅ ATOMIC: Verificar e criar caixa dentro da mesma transação com isolamento Serializable
+        // Usa $executeRaw para garantir isolamento SERIALIZABLE real (Prisma $transaction ignora o parâmetro)
+        const cashRegister = await prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
-        const cashRegister = await prisma.cashRegister.create({
-            data: {
-                storeId,
-                operatorId,
-                openingBalance: input.openingBalance,
-                openingNote: input.openingNote,
-                status: CashStatus.OPEN,
-            },
+            try {
+                // Verificar se já existe um caixa aberto DENTRO da transação
+                const existing = await tx.cashRegister.findFirst({
+                    where: {
+                        storeId,
+                        operatorId,
+                        status: { in: [CashStatus.OPEN, CashStatus.REOPENED] },
+                    },
+                });
+
+                if (existing) {
+                    throw new ConflictError('Este operador já possui um caixa aberto.');
+                }
+
+                const result = await tx.cashRegister.create({
+                    data: {
+                        storeId,
+                        operatorId,
+                        openingBalance: input.openingBalance,
+                        openingNote: input.openingNote,
+                        status: CashStatus.OPEN,
+                    },
+                });
+
+                await tx.$executeRaw`COMMIT`;
+                return result;
+            } catch (e) {
+                await tx.$executeRaw`ROLLBACK`;
+                throw e;
+            }
         });
 
         await AuditService.log({
@@ -237,58 +258,61 @@ export class CashRegisterService {
         // TRANSAÇÃO ATÔMICA COMPLETA: VERIFICAÇÃO + CRIAÇÃO
         // Garante que movimento não seja criado em caixa fechado
         // ─────────────────────────────────────────────────────────────
-        const movement = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            // 1. Buscar caixa aberto DENTRO da transação
-            const current = await tx.cashRegister.findFirst({
-                where: {
-                    storeId,
-                    operatorId,
-                    status: { in: [CashStatus.OPEN, CashStatus.REOPENED] },
-                },
-            });
+        const movement = await prisma.$transaction(async (tx) => {
+            // Usa $executeRaw para garantir isolamento SERIALIZABLE real
+            await tx.$executeRaw`BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
-            if (!current) {
-                throw new NotFoundError('Nenhum caixa aberto encontrado para este operador.');
+            try {
+                // 1. Buscar caixa aberto DENTRO da transação
+                const current = await tx.cashRegister.findFirst({
+                    where: {
+                        storeId,
+                        operatorId,
+                        status: { in: [CashStatus.OPEN, CashStatus.REOPENED] },
+                    },
+                });
+
+                if (!current) {
+                    throw new NotFoundError('Nenhum caixa aberto encontrado para este operador.');
+                }
+
+                // 2. Criar movimento de caixa
+                const m = await tx.cashMovement.create({
+                    data: {
+                        storeId,
+                        cashRegisterId: current.id,
+                        type: input.type,
+                        status: 'ACTIVE',
+                        amount: input.amount,
+                        method: input.method,
+                        reason: input.reason,
+                        referenceId: input.referenceId,
+                        operatorId,
+                    },
+                });
+
+                // 3. Registrar no Financeiro (dual-write atômico)
+                await tx.financialTransaction.create({
+                    data: {
+                        storeId,
+                        type: input.type as any, // IN/OUT matches
+                        status: 'PAID',
+                        amount: input.amount,
+                        originalAmount: input.amount,
+                        dueDate: new Date(),
+                        paidDate: new Date(),
+                        description: `Mov. de Caixa: ${input.reason}`,
+                        paymentMethod: input.method || 'CASH',
+                        notes: `Operador: ${operatorId} | Caixa #${current.id.substring(0, 8)}`,
+                    },
+                });
+
+                await tx.$executeRaw`COMMIT`;
+                return m;
+            } catch (e) {
+                await tx.$executeRaw`ROLLBACK`;
+                throw e;
             }
-
-            // 2. Criar movimento de caixa
-            const m = await tx.cashMovement.create({
-                data: {
-                    storeId,
-                    cashRegisterId: current.id,
-                    type: input.type,
-                    status: 'ACTIVE',
-                    amount: input.amount,
-                    method: input.method,
-                    reason: input.reason,
-                    referenceId: input.referenceId,
-                    operatorId,
-                },
-            });
-
-            // 3. Registrar no Financeiro (dual-write atômico)
-            await tx.financialTransaction.create({
-                data: {
-                    storeId,
-                    type: input.type as any, // IN/OUT matches
-                    status: 'PAID',
-                    amount: input.amount,
-                    originalAmount: input.amount,
-                    dueDate: new Date(),
-                    paidDate: new Date(),
-                    description: `Mov. de Caixa: ${input.reason}`,
-                    paymentMethod: input.method || 'CASH',
-                    notes: `Operador: ${operatorId} | Caixa #${current.id.substring(0, 8)}`,
-                },
-            });
-
-            return m;
-        }, {
-            // NOTE: Prisma's $transaction does not support isolationLevel parameter directly.
-            // The option is silently ignored. For true Serializable isolation in PostgreSQL,
-            // use $executeRaw 'BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE' before the transaction.
-            // Currently relying on PostgreSQL's default isolation level.
-            isolationLevel: 'Serializable', // Previne race conditions
         });
 
         await AuditService.log({
@@ -310,96 +334,99 @@ export class CashRegisterService {
         // TRANSAÇÃO ATÔMICA COMPLETA: BUSCA + CÁLCULO + FECHAMENTO
         // ISOLATION: Serializable para prevenir race conditions
         // ─────────────────────────────────────────────────────────────
-        const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            // 1. Buscar caixa aberto DENTRO da transação
-            const current = await tx.cashRegister.findFirst({
-                where: {
-                    storeId,
-                    operatorId,
-                    status: { in: [CashStatus.OPEN, CashStatus.REOPENED] },
-                },
-                include: {
-                    // FILTRAR: apenas movimentos ativos (não cancelados)
-                    movements: {
-                        where: { status: 'ACTIVE' },
-                        orderBy: { createdAt: 'asc' }
-                    },
-                },
-            });
+        const result = await prisma.$transaction(async (tx) => {
+            // Usa $executeRaw para garantir isolamento SERIALIZABLE real
+            await tx.$executeRaw`BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
-            if (!current) {
-                throw new NotFoundError('Nenhum caixa aberto encontrado para este operador.');
-            }
-
-            // 2. Calcular saldo esperado DENTRO da transação
-            let totalIn = 0;
-            let totalOut = 0;
-
-            current.movements.forEach((m: any) => {
-                if (m.type === MovementType.IN) totalIn += m.amount;
-                if (m.type === MovementType.OUT) totalOut += m.amount;
-            });
-
-            const expectedBalance = current.openingBalance + totalIn - totalOut;
-            const difference = input.countedBalance - expectedBalance;
-
-            // 2.1. Validar motivo da diferença (obrigatório se |diff| > R$ 1,00)
-            const ABS_DIFF_THRESHOLD = 100; // 100 centavos = R$ 1,00
-            if (Math.abs(difference) > ABS_DIFF_THRESHOLD) {
-                if (!input.differenceReason || input.differenceReason.trim().length < 3) {
-                    throw new AppError(
-                        'Diferença maior que R$ 1,00 exige motivo obrigatório. Por favor, informe o motivo da divergência.',
-                        400
-                    );
-                }
-            }
-
-            // 3. Atualizar registro do caixa
-            const register = await tx.cashRegister.update({
-                where: { id: current.id },
-                data: {
-                    status: CashStatus.CLOSED,
-                    closedAt: new Date(),
-                    closingBalance: expectedBalance,
-                    countedBalance: input.countedBalance,
-                    difference: difference,
-                    differenceNote: input.closingNote,
-                    summary: {
-                        totalIn,
-                        totalOut,
-                        expectedBalance,
-                        countedBalance: input.countedBalance,
-                        difference,
-                    },
-                },
-            });
-
-            // 4. Registrar Diferença no Financeiro (se houver) para Auditoria
-            if (difference !== 0) {
-                const isExtra = difference > 0;
-                await tx.financialTransaction.create({
-                    data: {
+            try {
+                // 1. Buscar caixa aberto DENTRO da transação
+                const current = await tx.cashRegister.findFirst({
+                    where: {
                         storeId,
-                        type: isExtra ? 'IN' : 'OUT',
-                        status: 'PAID',
-                        amount: Math.abs(difference),
-                        originalAmount: Math.abs(difference),
-                        dueDate: new Date(),
-                        paidDate: new Date(),
-                        description: `Ajuste de Diferença de Caixa — Registro #${current.id.substring(0, 8)}`,
-                        paymentMethod: 'OTHER',
-                        notes: `Fisicamente contado: ${input.countedBalance} | Esperado: ${expectedBalance} | Motivo: ${input.closingNote || 'Não informado'}`,
+                        operatorId,
+                        status: { in: [CashStatus.OPEN, CashStatus.REOPENED] },
+                    },
+                    include: {
+                        // FILTRAR: apenas movimentos ativos (não cancelados)
+                        movements: {
+                            where: { status: 'ACTIVE' },
+                            orderBy: { createdAt: 'asc' }
+                        },
                     },
                 });
-            }
 
-            return { register, difference };
-        }, {
-            // NOTE: Prisma's $transaction does not support isolationLevel parameter directly.
-            // The option is silently ignored. For true Serializable isolation in PostgreSQL,
-            // use $executeRaw 'BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE' before the transaction.
-            // Currently relying on PostgreSQL's default isolation level.
-            isolationLevel: 'Serializable', // Previne race conditions
+                if (!current) {
+                    throw new NotFoundError('Nenhum caixa aberto encontrado para este operador.');
+                }
+
+                // 2. Calcular saldo esperado DENTRO da transação
+                let totalIn = 0;
+                let totalOut = 0;
+
+                current.movements.forEach((m: any) => {
+                    if (m.type === MovementType.IN) totalIn += m.amount;
+                    if (m.type === MovementType.OUT) totalOut += m.amount;
+                });
+
+                const expectedBalance = current.openingBalance + totalIn - totalOut;
+                const difference = input.countedBalance - expectedBalance;
+
+                // 2.1. Validar motivo da diferença (obrigatório se |diff| > R$ 1,00)
+                const ABS_DIFF_THRESHOLD = 100; // 100 centavos = R$ 1,00
+                if (Math.abs(difference) > ABS_DIFF_THRESHOLD) {
+                    if (!input.differenceReason || input.differenceReason.trim().length < 3) {
+                        throw new AppError(
+                            'Diferença maior que R$ 1,00 exige motivo obrigatório. Por favor, informe o motivo da divergência.',
+                            400
+                        );
+                    }
+                }
+
+                // 3. Atualizar registro do caixa
+                const register = await tx.cashRegister.update({
+                    where: { id: current.id },
+                    data: {
+                        status: CashStatus.CLOSED,
+                        closedAt: new Date(),
+                        closingBalance: expectedBalance,
+                        countedBalance: input.countedBalance,
+                        difference: difference,
+                        differenceNote: input.closingNote,
+                        summary: {
+                            totalIn,
+                            totalOut,
+                            expectedBalance,
+                            countedBalance: input.countedBalance,
+                            difference,
+                        },
+                    },
+                });
+
+                // 4. Registrar Diferença no Financeiro (se houver) para Auditoria
+                if (difference !== 0) {
+                    const isExtra = difference > 0;
+                    await tx.financialTransaction.create({
+                        data: {
+                            storeId,
+                            type: isExtra ? 'IN' : 'OUT',
+                            status: 'PAID',
+                            amount: Math.abs(difference),
+                            originalAmount: Math.abs(difference),
+                            dueDate: new Date(),
+                            paidDate: new Date(),
+                            description: `Ajuste de Diferença de Caixa — Registro #${current.id.substring(0, 8)}`,
+                            paymentMethod: 'OTHER',
+                            notes: `Fisicamente contado: ${input.countedBalance} | Esperado: ${expectedBalance} | Motivo: ${input.closingNote || 'Não informado'}`,
+                        },
+                    });
+                }
+
+                await tx.$executeRaw`COMMIT`;
+                return { register, difference };
+            } catch (e) {
+                await tx.$executeRaw`ROLLBACK`;
+                throw e;
+            }
         });
 
         await AuditService.log({

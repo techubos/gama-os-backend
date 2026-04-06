@@ -4,31 +4,37 @@ import { TaskStatus } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 export class TaskService {
     static async getNextNumber(storeId: string): Promise<number> {
-        let sequence = await prisma.taskSequence.findUnique({
-            where: { storeId }
+        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // Use FOR UPDATE to lock the row and prevent race conditions
+            const result = await tx.$queryRaw<{ lastNumber: bigint }[]>`
+                SELECT "lastNumber" FROM "taskSequence"
+                WHERE "storeId" = ${storeId}
+                FOR UPDATE
+            `;
+
+            if (result.length === 0) {
+                // No sequence exists, create with next available number
+                const maxOrder = await tx.task.aggregate({
+                    where: { storeId },
+                    _max: { number: true }
+                });
+                const startNumber = (maxOrder._max.number || 0) + 1;
+                await tx.$executeRaw`
+                    INSERT INTO "taskSequence" ("storeId", "lastNumber")
+                    VALUES (${storeId}, ${startNumber})
+                `;
+                return startNumber;
+            }
+
+            // Atomic increment with FOR UPDATE lock
+            const updated = await tx.$executeRaw`
+                UPDATE "taskSequence"
+                SET "lastNumber" = "lastNumber" + 1
+                WHERE "storeId" = ${storeId}
+            `;
+
+            return Number(result[0].lastNumber) + 1;
         });
-
-        if (!sequence) {
-            const maxOrder = await prisma.task.aggregate({
-                where: { storeId },
-                _max: { number: true }
-            });
-            const startNumber = (maxOrder._max.number || 0) + 1;
-            sequence = await prisma.taskSequence.create({
-                data: {
-                    storeId,
-                    lastNumber: startNumber
-                }
-            });
-            return sequence.lastNumber;
-        }
-
-        const updateSeq = await prisma.taskSequence.update({
-            where: { storeId },
-            data: { lastNumber: { increment: 1 } }
-        });
-
-        return updateSeq.lastNumber;
     }
 
     static async list(storeId: string, filters: any = {}) {
@@ -101,25 +107,34 @@ export class TaskService {
         ]);
 
         return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            const existingSeq = await tx.taskSequence.findUnique({ where: { storeId } });
-            let taskNumber = 1;
+            // Use FOR UPDATE to lock the row and prevent race conditions
+            const existingSeq = await tx.$queryRaw<{ lastNumber: bigint }[]>`
+                SELECT "lastNumber" FROM "taskSequence"
+                WHERE "storeId" = ${storeId}
+                FOR UPDATE
+            `;
 
-            if (!existingSeq) {
+            let taskNumber: number;
+
+            if (existingSeq.length === 0) {
                 const maxOrder = await tx.task.aggregate({
                     where: { storeId },
                     _max: { number: true }
                 });
                 const startNumber = (maxOrder._max.number || 0) + 1;
-                await tx.taskSequence.create({
-                    data: { storeId, lastNumber: startNumber }
-                });
+                await tx.$executeRaw`
+                    INSERT INTO "taskSequence" ("storeId", "lastNumber")
+                    VALUES (${storeId}, ${startNumber})
+                `;
                 taskNumber = startNumber;
             } else {
-                const updated = await tx.taskSequence.update({
-                    where: { storeId },
-                    data: { lastNumber: { increment: 1 } }
-                });
-                taskNumber = updated.lastNumber;
+                // Atomic increment with FOR UPDATE lock
+                await tx.$executeRaw`
+                    UPDATE "taskSequence"
+                    SET "lastNumber" = "lastNumber" + 1
+                    WHERE "storeId" = ${storeId}
+                `;
+                taskNumber = Number(existingSeq[0].lastNumber) + 1;
             }
 
             return tx.task.create({

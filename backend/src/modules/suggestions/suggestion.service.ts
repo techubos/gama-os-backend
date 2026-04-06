@@ -166,6 +166,7 @@ export class SuggestionService {
 
   /**
    * Vote for a suggestion with unique protection and atomic count.
+   * FIX: Moved vote check inside transaction to prevent TOCTOU race condition.
    */
   static async vote(storeId: string, userId: string, suggestionId: string) {
     // Verify existence and multi-tenant
@@ -177,50 +178,67 @@ export class SuggestionService {
       throw new AppError('Sugestão não encontrada ou não pertence a esta unidade.', 404);
     }
 
-    // Check if already voted
-    const existingVote = await prisma.suggestionVote.findUnique({
-      where: {
-        suggestionId_userId: { suggestionId, userId }
+    // Perform vote toggle inside transaction to prevent TOCTOU race
+    return await prisma.$transaction(async (tx) => {
+      // Check if already voted - now inside transaction
+      const existingVote = await tx.suggestionVote.findUnique({
+        where: {
+          suggestionId_userId: { suggestionId, userId }
+        }
+      });
+
+      if (existingVote) {
+        // Remove vote (toggle behavior)
+        await tx.suggestionVote.delete({ where: { id: existingVote.id } });
+        await tx.suggestion.update({
+          where: { id: suggestionId, storeId },
+          data: { voteCount: { decrement: 1 } }
+        });
+
+        // Audit Log
+        await AuditService.log({
+          storeId,
+          userId,
+          module: 'SUGGESTIONS',
+          action: 'SUGGESTION_UNVOTED',
+          recordId: suggestionId,
+          recordType: 'Suggestion',
+          metadata: { action: 'unvote' }
+        });
+
+        return { voted: false };
+      }
+
+      // Create vote and increment - unique constraint prevents duplicates
+      try {
+        await tx.suggestionVote.create({
+          data: { suggestionId, userId }
+        });
+        await tx.suggestion.update({
+          where: { id: suggestionId, storeId },
+          data: { voteCount: { increment: 1 } }
+        });
+
+        // Audit Log
+        await AuditService.log({
+          storeId,
+          userId,
+          module: 'SUGGESTIONS',
+          action: 'SUGGESTION_VOTED',
+          recordId: suggestionId,
+          recordType: 'Suggestion',
+          metadata: { action: 'vote' }
+        });
+
+        return { voted: true };
+      } catch (e) {
+        // P2002 = unique constraint violation (race condition on create)
+        if (e.code === 'P2002') {
+          return { voted: true, alreadyVoted: true };
+        }
+        throw e;
       }
     });
-
-    if (existingVote) {
-      // Remove vote (toggle behavior)
-      // SECURITY FIX: Adicionar storeId aos updates para garantir ownership
-      await prisma.$transaction([
-        prisma.suggestionVote.delete({ where: { id: existingVote.id } }),
-        prisma.suggestion.update({
-          where: { id: suggestionId, storeId },  // ✅ storeId impede modificação cross-tenant
-          data: { voteCount: { decrement: 1 } }
-        })
-      ]);
-      return { voted: false };
-    }
-
-    // Create vote and increment
-    // SECURITY FIX: Adicionar storeId ao update para garantir ownership
-    await prisma.$transaction([
-      prisma.suggestionVote.create({
-        data: { suggestionId, userId }
-      }),
-      prisma.suggestion.update({
-        where: { id: suggestionId, storeId },  // ✅ storeId impede modificação cross-tenant
-        data: { voteCount: { increment: 1 } }
-      })
-    ]);
-
-    // Audit Log
-    await AuditService.log({
-      storeId,
-      userId,
-      module: 'SUGGESTIONS',
-      action: 'SUGGESTION_VOTED',
-      recordId: suggestionId,
-      recordType: 'Suggestion',
-      metadata: { action: 'vote' }
-    });
-
-    return { voted: true };
   }
 
   /**

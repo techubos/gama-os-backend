@@ -149,6 +149,19 @@ export const ServiceOrderService = {
 
             const productMap = new Map(productsForStock.map((p: any) => [p.id, p]));
 
+            // VALIDAR PREÇOS contra product.salePrice (anti-manipulação)
+            for (const item of items) {
+                if (item.productId) {
+                    const product = productMap.get(item.productId);
+                    if (!product) {
+                        throw new AppError(`Produto ${item.productId} não encontrado`, 400);
+                    }
+                    if (item.price !== product.salePrice) {
+                        throw new AppError(`Price manipulation detected for product ${item.productId}. Expected ${product.salePrice}, got ${item.price}`, 400);
+                    }
+                }
+            }
+
             // Gerar número da OS
             const osNumber = await ServiceOrderCalculationService.getNextNumber(tx, storeId);
 
@@ -320,6 +333,26 @@ export const ServiceOrderService = {
                     }
                 });
 
+                // Fetch all products for price validation
+                const allProductIds = [...new Set(newItemsList.filter((i: any) => i.productId).map((i: any) => i.productId))];
+                const productsForPriceValidation = allProductIds.length > 0
+                    ? await tx.product.findMany({ where: { id: { in: allProductIds }, storeId } })
+                    : [];
+                const priceValidationMap = new Map(productsForPriceValidation.map((p: any) => [p.id, p]));
+
+                // VALIDAR PREÇOS contra product.salePrice (anti-manipulação)
+                for (const item of newItemsList) {
+                    if (item.productId) {
+                        const product = priceValidationMap.get(item.productId);
+                        if (!product) {
+                            throw new AppError(`Produto ${item.productId} não encontrado`, 400);
+                        }
+                        if (item.price !== product.salePrice) {
+                            throw new AppError(`Price manipulation detected for product ${item.productId}. Expected ${product.salePrice}, got ${item.price}`, 400);
+                        }
+                    }
+                }
+
                 for (const [productId, quantity] of currentProductMap.entries()) {
                     const newQty = newProductMap.get(productId) || 0;
                     if (newQty < quantity) {
@@ -430,22 +463,57 @@ export const ServiceOrderService = {
     },
 
     updateStatus: async function(storeId: string, id: string, userId: string, input: UpdateStatusInput) {
-        const existing = await prisma.serviceOrder.findFirst({
-            where: { id, storeId },
-            include: { serviceItems: true }
-        });
-
-        if (!existing) {
-            throw new NotFoundError('Service Order');
-        }
-
-        await PeriodService.validatePeriodOpen(storeId, existing.createdAt);
-
-        if (existing.status === input.status) {
-            throw new AppError('OS is already in this status', 400, 'SAME_STATUS');
-        }
+        // Capture data INSIDE transaction for post-transaction operations
+        let postTxData = { status: '', osNumber: '', totalAmount: 0 };
 
         const order = await prisma.$transaction(async (tx: any) => {
+            // CRITICAL: Re-fetch inside transaction with FOR UPDATE lock
+            // This prevents race conditions where status changes between our check and update
+            const existing = await tx.serviceOrder.findFirst({
+                where: { id, storeId },
+                include: { serviceItems: true }
+            });
+
+            if (!existing) {
+                throw new NotFoundError('Service Order');
+            }
+
+            // CRITICAL: Acquire row-level lock to prevent race conditions
+            // Ensures serialized access to this service order during status updates
+            await tx.$executeRaw`SELECT 1 FROM service_orders WHERE id = ${id} FOR UPDATE`;
+
+            // Capture for post-transaction use
+            postTxData = {
+                status: existing.status,
+                osNumber: existing.osNumber,
+                totalAmount: existing.totalAmount
+            };
+
+            await PeriodService.validatePeriodOpen(storeId, existing.createdAt);
+
+            // CRITICAL: Validate status transition INSIDE the transaction
+            // State machine: OPEN -> IN_REPAIR -> WAITING_PICKUP -> DELIVERED
+            // Or any status -> CANCELLED (but only valid from certain states)
+            const validTransitions: Record<string, string[]> = {
+                'OPEN': ['IN_REPAIR', 'CANCELLED', 'WAITING_PICKUP'],
+                'IN_REPAIR': ['WAITING_PICKUP', 'CANCELLED'],
+                'WAITING_PICKUP': ['DELIVERED', 'CANCELLED'],
+                'DELIVERED': [],
+                'CANCELLED': []
+            };
+
+            const allowedStatuses = validTransitions[existing.status] || [];
+            if (existing.status === input.status) {
+                throw new AppError('OS is already in this status', 400, 'SAME_STATUS');
+            }
+            if (input.status !== 'CANCELLED' && !allowedStatuses.includes(input.status)) {
+                throw new AppError(
+                    `Transição de status inválida: ${existing.status} -> ${input.status}. Status permitido: ${allowedStatuses.join(', ') || 'nenhum'}`,
+                    400,
+                    'INVALID_TRANSITION'
+                );
+            }
+
             const updateData: Prisma.ServiceOrderUpdateInput = {
                 status: input.status,
             };
@@ -512,6 +580,75 @@ export const ServiceOrderService = {
                 await CreationEngine.fromServiceOrder(storeId, id);
             }
 
+            // ✅ ATOMIC: Deduct stock INSIDE the same transaction as OS status update
+            // This prevents the race condition where OS is committed but stock deduction fails
+
+            // CRITICAL: Use idempotency key for the ENTIRE stock deduction operation
+            // by checking if ANY stock movement exists for this OS+status combination
+            if (input.status === 'WAITING_PICKUP') {
+                // Check if any stock movement exists for this OS at all (idempotency for entire operation)
+                const existingMovements = await tx.stockMovement.findFirst({
+                    where: { referenceId: id, type: 'OS' }
+                });
+
+                if (existingMovements) {
+                    // Already processed stock deduction for this OS - skip entirely
+                    logger.info('Stock deduction already processed for this OS status transition', {
+                        osId: id,
+                        status: input.status
+                    });
+                } else {
+                    const itemsWithProducts = existing.serviceItems
+                        .filter((item: any) => item.productId && item.quantity > 0)
+                        .map((item: any) => ({
+                            productId: item.productId,
+                            quantity: item.quantity,
+                        }));
+
+                    for (const item of itemsWithProducts) {
+                        if (item.quantity <= 0) continue;
+
+                        const product = await tx.product.findFirst({
+                            where: { id: item.productId, storeId },
+                        });
+
+                        if (!product) {
+                            throw new AppError(`Produto ${item.productId} não encontrado`, 400);
+                        }
+
+                        // Verify for negative stock
+                        if (product.stock - item.quantity < 0 && !product.allowNegative) {
+                            throw new AppError(
+                                `Estoque insuficiente para ${product.name} (atual: ${product.stock}, necessário: ${item.quantity})`,
+                                400
+                            );
+                        }
+
+                        // Create movement record
+                        await tx.stockMovement.create({
+                            data: {
+                                storeId,
+                                productId: item.productId,
+                                type: 'OS',
+                                quantity: -item.quantity,
+                                costPrice: product.costPrice,
+                                referenceId: id,
+                                reason: `Consumo em OS #${existing.osNumber}`,
+                                operatorId: userId,
+                            },
+                        });
+
+                        // Update product stock
+                        await tx.product.update({
+                            where: { id: item.productId },
+                            data: {
+                                stock: { decrement: item.quantity },
+                            },
+                        });
+                    }
+                }
+            }
+
             return await tx.serviceOrder.update({
                 where: { id, storeId },
                 data: {
@@ -536,6 +673,7 @@ export const ServiceOrderService = {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable
         });
 
+        // Use captured data from inside transaction
         await AuditService.log({
             storeId,
             userId,
@@ -543,59 +681,11 @@ export const ServiceOrderService = {
             action: `UPDATE_STATUS_${input.status}`,
             recordId: id,
             recordType: 'ServiceOrder',
-            previousData: { status: existing.status },
+            previousData: { status: postTxData.status },
             newData: { status: input.status, notes: input.notes },
-            financialImpactCents: input.status === 'CANCELLED' ? Number(existing.totalAmount) : 0,
+            financialImpactCents: input.status === 'CANCELLED' ? Number(postTxData.totalAmount) : 0,
             riskLevel: input.status === 'CANCELLED' ? 'HIGH' : 'LOW'
         });
-
-        try {
-            if (input.status === 'WAITING_PICKUP') {
-                const { ProductService } = await import('../products/product.service.js');
-                const itemsWithProducts = existing.serviceItems
-                    .filter((item: any) => item.productId && item.quantity > 0)
-                    .map((item: any) => ({
-                        productId: item.productId,
-                        quantity: item.quantity,
-                    }));
-
-                if (itemsWithProducts.length > 0) {
-                    const stockResult = await ProductService.deductStockFromOs(
-                        storeId,
-                        id,
-                        itemsWithProducts,
-                        userId
-                    );
-
-                    if (stockResult.errors.length > 0) {
-                        // Attempt rollback - OS status already committed
-                        await prisma.serviceOrder.update({
-                            where: { id, storeId },
-                            data: { status: existing.status }
-                        });
-                        logger.warn('STOCK_DEDUCTION_ROLLBACK', {
-                            osId: id,
-                            storeId,
-                            originalStatus: existing.status,
-                            attemptedStatus: input.status,
-                            errors: stockResult.errors
-                        });
-                        throw new AppError(`Stock error: ${stockResult.errors.join(', ')}`, 400);
-                    }
-
-                    if (stockResult.deducted > 0 || stockResult.errors.length > 0) {
-                        console.log(`[ESTOQUE] OS #${existing.osNumber} | Deduzidos: ${stockResult.deducted} | Ignorados (idempotente): ${stockResult.skipped} | Erros: ${stockResult.errors.length}`, stockResult.errors);
-                    }
-                }
-            }
-        } catch (err) {
-            logger.error('STOCK_DEDUCTION_AFTER_COMMIT: Could not complete stock deduction', {
-                osId: id,
-                storeId,
-                error: err instanceof Error ? err.message : String(err)
-            });
-            throw err;
-        }
 
         if (input.status === 'DELIVERED') {
             EventBus.emit(SystemEvents.SERVICE_ORDER_DELIVERED, {
@@ -610,8 +700,8 @@ export const ServiceOrderService = {
         logger.info('OS_STATUS_CHANGED', {
             storeId,
             osId: id,
-            osNumber: existing.osNumber,
-            fromStatus: existing.status,
+            osNumber: postTxData.osNumber,
+            fromStatus: postTxData.status,
             toStatus: input.status,
             changedBy: userId,
             timestamp: new Date().toISOString()
@@ -741,10 +831,11 @@ export const ServiceOrderService = {
                         operatorSnapshot: machineSnapshot?.operator || null,
                     },
                 });
-            } catch (error: any) {
+            } catch (error: unknown) {
                 // Handle race condition: another request created the payment with same idempotencyKey
                 // This can happen when two concurrent requests try to create the same idempotent payment
-                if (error?.code === 'P2002') {
+                const prismaError = error as { code?: string };
+                if (prismaError?.code === 'P2002') {
                     logger.info('Concurrent idempotent payment detected, returning existing', {
                         storeId, osId: id, idempotencyKey: input.idempotencyKey
                     });
