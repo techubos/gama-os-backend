@@ -9,7 +9,8 @@ import { logger } from '../config/logger.js';
  */
 const ALLOWED_PATHS = [
   '/api/trial/',           // Trial endpoints themselves
-  '/api/auth/',            // Auth endpoints
+  '/api/auth/',            // Auth endpoints (when mounted at /api)
+  '/auth/',                // Auth endpoints (when path is /auth/*)
   '/api/public/',          // Public endpoints
   '/onboarding',           // Onboarding page
   '/cadastro',             // Cadastro pages
@@ -26,9 +27,14 @@ export async function trialGuard(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  // Skip if no authenticated user - BLOCK instead of skip
+  // Skip allowed paths FIRST - these don't require authentication
+  if (isAllowedPath(req.path)) {
+    return next();
+  }
+
+  // For all other paths, require authentication
   const authReq = req as AuthenticatedRequest;
-  if (!authReq.user || !authReq.storeId) {
+  if (!authReq.user || !authReq.user.storeId) {
     res.status(401).json({
       success: false,
       error: {
@@ -37,11 +43,6 @@ export async function trialGuard(
       },
     });
     return;
-  }
-
-  // Skip allowed paths
-  if (isAllowedPath(req.path)) {
-    return next();
   }
 
   try {
