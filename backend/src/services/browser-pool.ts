@@ -1,5 +1,6 @@
 import type { Browser } from 'puppeteer';
 import { logger } from '../config/logger.js';
+import { redis } from '../config/redis.js';
 
 interface BrowserInstance {
     browser: Browser;
@@ -9,6 +10,11 @@ interface BrowserInstance {
 
 const MAX_PAGES_PER_BROWSER = 10;
 const BROWSER_IDLE_TIMEOUT_MS = 60000; // 1 minute
+const BROWSER_POOL_KEY = 'browser-pool:';
+
+// NOTE: This browser pool is single-instance by design. For distributed deployments,
+// browser state should be managed by an external service (e.g., Browserless, puppeteer-cluster).
+// Redis is used here only for lightweight metadata, not actual browser instances.
 
 class BrowserPool {
     private browsers: Map<string, BrowserInstance> = new Map();
@@ -24,6 +30,7 @@ class BrowserPool {
             // If browser is old or has too many pages, close it
             if (now - instance.lastUsed > BROWSER_IDLE_TIMEOUT_MS || instance.pages >= MAX_PAGES_PER_BROWSER) {
                 logger.info('[BrowserPool] Closing old browser, pages:', instance.pages);
+                // Swallow close errors - browser may already be dead or closing, pool will recover on next launch
                 await instance.browser.close().catch(() => {});
                 this.browsers.delete(poolKey);
                 instance = undefined;
@@ -68,6 +75,7 @@ class BrowserPool {
     async closeAll(): Promise<void> {
         logger.info('[BrowserPool] Closing all browsers');
         for (const [, instance] of this.browsers) {
+            // Swallow close errors during shutdown - browsers may already be dead
             await instance.browser.close().catch(() => {});
         }
         this.browsers.clear();

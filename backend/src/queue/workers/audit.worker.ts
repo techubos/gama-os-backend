@@ -3,6 +3,7 @@ import Redis from 'ioredis';
 import { env } from '../../config/env.js';
 import { AuditService } from '../../services/audit-service.js';
 import { SystemEvents } from '../../events/event-bus.js';
+import { logger } from '../../config/logger.js';
 
 const connection = new Redis(env.REDIS_URL, {
     maxRetriesPerRequest: null,
@@ -54,8 +55,8 @@ export const auditWorker = new Worker('system-jobs', async (job) => {
 }, { connection: connection as any });
 
 auditWorker.on('completed', job => {
-    console.log(`[AuditWorker] Job concluído com sucesso: ${job.id} (${job.name})`);
+    logger.info(`[AuditWorker] Job concluído com sucesso: ${job.id} (${job.name})`);
 });
 auditWorker.on('failed', (job, err) => {
-    console.error(`[AuditWorker] Falha no Job ${job?.id} (${job?.name}):`, err.message);
+    logger.error(`[AuditWorker] Falha no Job ${job?.id} (${job?.name}):`, { error: err.message, jobId: job?.id, jobName: job?.name });
 });

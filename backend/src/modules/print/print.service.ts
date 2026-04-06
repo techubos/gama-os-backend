@@ -3,6 +3,7 @@ import { prisma } from '../../config/database.js';
 import { NotFoundError, AppError } from '../../utils/errors.js';
 import { logger } from '../../config/logger.js';
 import QRCode from 'qrcode';
+import DOMPurify from 'dompurify';
 
 export interface PrintOptions {
     format: 'A4' | 'A5' | '80mm' | '52mm' | 'A4 · 2 Vias';
@@ -92,8 +93,16 @@ export class PrintService {
 
             // Race between PDF generation and timeout
             const pdfPromise = (async () => {
+                // Sanitizar HTML para prevenir XSS
+                const sanitizedHtml = DOMPurify.sanitize(html, {
+                    ALLOWED_TAGS: ['html', 'head', 'body', 'style', 'div', 'span', 'p', 'br', 'table', 'tr', 'td', 'th', 'thead', 'tbody', 'img', 'svg', 'path', 'rect', 'circle', 'line', 'polyline', 'polygon', 'text', 'tspan', 'font', 'strong', 'b', 'i', 'em', 'u', 's', 'strike', 'sup', 'sub', 'small', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'a', 'hr', 'pre', 'code'],
+                    ALLOWED_ATTR: ['style', 'class', 'id', 'href', 'src', 'width', 'height', 'viewBox', 'fill', 'stroke', 'stroke-width', 'd', 'cx', 'cy', 'r', 'x', 'y', 'x1', 'x2', 'y1', 'y2', 'points', 'transform', 'text-anchor', 'dominant-baseline', 'font-family', 'font-size', 'font-weight', 'font-style', 'text-decoration', 'opacity', 'xmlns'],
+                    FORCE_BODY: false,
+                    ALLOW_UNKNOWN_PROTOCOLS: false
+                });
+
                 // Timeout de 20s para carregar o conteúdo
-                await page.setContent(html, {
+                await page.setContent(sanitizedHtml, {
                     waitUntil: 'networkidle0',
                     timeout: 20000
                 });

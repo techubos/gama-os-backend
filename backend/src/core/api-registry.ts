@@ -12,10 +12,16 @@ export const APIRegistry: ModuleRegistry[] = [
     { prefix: '/api/system/health', description: 'System HealthCheck', isPublic: true },
     { prefix: '/api/system/metrics', description: 'Metrics', isPublic: true },
     { prefix: '/api/public', description: 'Public Endpoints (Quotes, webhook, etc)', isPublic: true },
+    { prefix: '/api/public/catalogo', description: 'Public Product Catalog', isPublic: true },
     { prefix: '/api/trial', description: 'Trial Registration', isPublic: true },
 
     // Protected Routes
     { prefix: '/api/sales', description: 'Sales', requiredPermission: 'sales:read', isPublic: false },
+    { prefix: '/api/coupons', description: 'Coupons', requiredPermission: 'coupons:read', isPublic: false },
+    { prefix: '/api/affiliates', description: 'Affiliates', requiredPermission: 'affiliates:read', isPublic: false },
+    { prefix: '/api/onboarding', description: 'Onboarding', requiredPermission: 'dashboard:read', isPublic: false },
+    { prefix: '/api/subscription', description: 'Subscription Management', requiredPermission: 'subscription:read', isPublic: false },
+    { prefix: '/api/pdv_v2', description: 'PDV V2', requiredPermission: 'sales:create', isPublic: false },
     // { prefix: '/api/pdv_v2', description: 'PDV V2', requiredPermission: 'sales:create', isPublic: false },
     // { prefix: '/api/pdv-v2', description: 'PDV V2 Alias', requiredPermission: 'sales:create', isPublic: false },
     // { prefix: '/api/pdv', description: 'PDV', requiredPermission: 'sales:create', isPublic: false },

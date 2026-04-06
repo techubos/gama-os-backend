@@ -6,16 +6,39 @@ import { tenantGuard } from './tenant-guard.js';
 import { requirePermission } from './permissions.js';
 
 export const globalRbacMiddleware = (req: Request, res: Response, next: NextFunction) => {
-    const path = (req.baseUrl || '') + req.path;
+    // Normalize path: remove trailing slashes for consistent matching
+    const basePath = req.baseUrl || '';
+    let path = basePath + req.path;
+    // MID-11: Normalize path to prevent prefix matching edge cases
+    // Remove trailing slashes but preserve /api prefix
+    const normalizedPath = path.replace(/\/+$/, '') || '/';
 
     // Find matching registry entry by longest prefix match
-    const sortedRegistry = [...APIRegistry].sort((a, b) => b.prefix.length - a.prefix.length);
-    const matchedModule = sortedRegistry.find(r => path.startsWith(r.prefix));
+    // Sort by length descending, then alphabetically for stability
+    const sortedRegistry = [...APIRegistry].sort((a, b) => {
+        const lengthDiff = b.prefix.length - a.prefix.length;
+        if (lengthDiff !== 0) return lengthDiff;
+        return a.prefix.localeCompare(b.prefix);
+    });
+
+    // Exact match takes priority over prefix match
+    // E.g., /api/clients should match /api/clients, not /api/client
+    const matchedModule = sortedRegistry.find(r => {
+        const normalizedPrefix = r.prefix.replace(/\/+$/, '') || '/';
+        // Check if path starts with prefix AND either:
+        // 1. Exact match, OR
+        // 2. The character after the prefix is a slash (proper prefix)
+        if (normalizedPath.startsWith(normalizedPrefix)) {
+            const afterPrefix = normalizedPath.slice(normalizedPrefix.length);
+            return afterPrefix === '' || afterPrefix.startsWith('/');
+        }
+        return false;
+    });
 
     if (!matchedModule) {
         // If not found, fail-safe block unless it's root
         // SECURITY FIX: Removed /uploads bypass - files now require auth
-        if (path === '/') {
+        if (normalizedPath === '/') {
             return next();
         }
         return res.status(403).json({

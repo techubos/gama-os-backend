@@ -29,11 +29,6 @@ export class EmailService {
       subject: options.subject,
       htmlLength: options.html.length,
     });
-    console.log('\n========== [EMAIL] ==========');
-    console.log(`To: ${options.to.replace(/(.{2}).*(@.+)/, '$1***$2')}`);
-    console.log(`Subject: ${options.subject}`);
-    console.log(`Body: [HTML REDACTED FOR LOGS]`);
-    console.log('=============================\n');
   }
 
   private async sendViaResend(options: EmailOptions): Promise<void> {

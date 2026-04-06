@@ -2,6 +2,38 @@ import { prisma } from '../../config/database.js';
 import { NotFoundError } from '../../utils/errors.js';
 import { StoreCacheService } from '../../cache/store-cache.service.js';
 
+// Allowed settings keys to prevent arbitrary JSON injection
+const ALLOWED_SETTINGS_KEYS = [
+    'os_terms',
+    'warranty_terms',
+    'sale_terms',
+    'business_hours',
+    'address',
+    'phone',
+    'whatsapp',
+    'email',
+    'social_media',
+    'theme',
+    'logo_url',
+    'banner_url',
+    'custom_fields',
+];
+
+function sanitizeSettings(input: any): any {
+    if (!input || typeof input !== 'object') {
+        return {};
+    }
+
+    const sanitized: any = {};
+    for (const key of Object.keys(input)) {
+        if (ALLOWED_SETTINGS_KEYS.includes(key)) {
+            sanitized[key] = input[key];
+        }
+        // Reject any key not in allowed list
+    }
+    return sanitized;
+}
+
 export class StoreService {
     static async getSettings(storeId: string) {
         // Cache Check
@@ -37,8 +69,10 @@ export class StoreService {
             throw new NotFoundError('Loja não encontrada');
         }
 
+        // Settings injection prevention: validate keys against allowed schema
+        const sanitizedInput = sanitizeSettings(settings);
         const currentSettings = (store.settings as any) || {};
-        const newSettings = { ...currentSettings, ...settings };
+        const newSettings = { ...currentSettings, ...sanitizedInput };
 
         const updatedStore = await prisma.store.update({
             where: { id: storeId },

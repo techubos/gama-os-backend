@@ -5,6 +5,7 @@ import { ReportExportService } from '../services/report-export.service.js';
 import { prisma } from '../../../config/database.js';
 import { z } from 'zod';
 import { ExecutiveEngine } from '../engines/executive.engine.js';
+import { logger } from '../../../config/logger.js';
 
 // Schema de validação para períodos de relatório
 const DateRangeSchema = z.object({
@@ -60,7 +61,7 @@ export class ReportsController {
             const data = await ExecutiveEngine.getExecutiveSummary(authReq.storeId!, month, year);
             res.json(data);
         } catch (error: any) {
-            console.error('Erro em getExecutiveSummary:', error);
+            logger.error('Erro em getExecutiveSummary:', error);
             res.status(500).json({ 
                 success: false,
                 error: {

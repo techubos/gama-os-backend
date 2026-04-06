@@ -137,56 +137,61 @@ export class ProductService {
      * Cria um novo produto.
      */
     static async create(storeId: string, input: CreateProductInput) {
-        // Verificar duplicata por SKU dentro da loja (se enviado)
-        if (input.sku) {
-            const existing = await prisma.product.findFirst({
-                where: { storeId, sku: input.sku },
-            });
-            if (existing) {
-                throw new ConflictError('Product with this SKU already exists');
+        // ✅ ATOMIC: Verificar SKU e criar produto dentro da mesma transação
+        const product = await prisma.$transaction(async (tx: typeof prisma) => {
+            // Verificar duplicata por SKU dentro da loja (se enviado)
+            if (input.sku) {
+                const existing = await tx.product.findFirst({
+                    where: { storeId, sku: input.sku },
+                });
+                if (existing) {
+                    throw new ConflictError('Product with this SKU already exists');
+                }
             }
-        }
 
-        const product = await prisma.product.create({
-            data: {
-                storeId,
-                name: input.name,
-                brand: input.brand || null,
-                category: input.category,
-                sku: input.sku || null,
-                barcode: input.barcode || null,
-                description: input.description || null,
-                photos: input.photos || [],
-                costPrice: input.costPrice,
-                salePrice: input.salePrice,
-                stock: input.stock,
-                minStock: input.minStock,
-                location: input.location || null,
-                supplierId: input.supplierId || null,
-                warrantyDays: input.warrantyDays,
-                isSerialized: input.isSerialized,
-                sellInPdv: input.sellInPdv,
-                useInOs: input.useInOs,
-                showOnline: input.showOnline,
-                allowNegative: input.allowNegative,
-                isOnDemand: input.isOnDemand,
-            },
-        });
-
-        // if starting with stock > 0, we can automatically log a movement
-        if (input.stock > 0) {
-            await prisma.stockMovement.create({
+            const product = await tx.product.create({
                 data: {
                     storeId,
-                    productId: product.id,
-                    type: 'ENTRY',
-                    quantity: input.stock,
+                    name: input.name,
+                    brand: input.brand || null,
+                    category: input.category,
+                    sku: input.sku || null,
+                    barcode: input.barcode || null,
+                    description: input.description || null,
+                    photos: input.photos || [],
                     costPrice: input.costPrice,
-                    reason: 'Estoque inicial',
-                    operatorId: 'SYSTEM', // can be adjusted if we pass userId
-                }
+                    salePrice: input.salePrice,
+                    stock: input.stock,
+                    minStock: input.minStock,
+                    location: input.location || null,
+                    supplierId: input.supplierId || null,
+                    warrantyDays: input.warrantyDays,
+                    isSerialized: input.isSerialized,
+                    sellInPdv: input.sellInPdv,
+                    useInOs: input.useInOs,
+                    showOnline: input.showOnline,
+                    allowNegative: input.allowNegative,
+                    isOnDemand: input.isOnDemand,
+                },
             });
-        }
+
+            // if starting with stock > 0, we can automatically log a movement
+            if (input.stock > 0) {
+                await tx.stockMovement.create({
+                    data: {
+                        storeId,
+                        productId: product.id,
+                        type: 'ENTRY',
+                        quantity: input.stock,
+                        costPrice: input.costPrice,
+                        reason: 'Estoque inicial',
+                        operatorId: 'SYSTEM', // can be adjusted if we pass userId
+                    }
+                });
+            }
+
+            return product;
+        });
 
         // Invalidar cache de lista
         await cacheService.invalidateCache(`v1:product-list:${storeId}:*`);
@@ -380,12 +385,13 @@ export class ProductService {
     ) {
         const result = { deducted: 0, skipped: 0, errors: [] as string[] };
 
-        for (const item of items) {
-            if (item.quantity <= 0) continue;
+        // ✅ ATOMIC: Todas as deduções de estoque em uma única transação
+        // Isso impede deduções parciais se ocorrer algum erro no meio do processo
+        await prisma.$transaction(async (tx: typeof prisma) => {
+            for (const item of items) {
+                if (item.quantity <= 0) continue;
 
-            // Cria movimento E atualiza estoque atomicamente
-            const deducted = await prisma.$transaction(async (tx: typeof prisma) => {
-                // IDEMPOTÊNCIA: verifica se já existe movimento para esta OS+produto (dentro da transação)
+                // IDEMPOTÊNCIA: verifica se já existe movimento para esta OS+produto
                 const existingMovement = await tx.stockMovement.findFirst({
                     where: {
                         referenceId: osId,
@@ -396,7 +402,7 @@ export class ProductService {
 
                 if (existingMovement) {
                     result.skipped++;
-                    return false; // não foi deduzido
+                    continue; // não foi deduzido
                 }
 
                 // Busca produto atual
@@ -406,7 +412,7 @@ export class ProductService {
 
                 if (!product) {
                     result.errors.push(`Produto ${item.productId} não encontrado`);
-                    return false;
+                    continue;
                 }
 
                 // Verifica se permite estoque negativo
@@ -414,7 +420,7 @@ export class ProductService {
                     result.errors.push(
                         `Estoque insuficiente para ${product.name} (atual: ${product.stock}, necessário: ${item.quantity})`
                     );
-                    return false;
+                    continue;
                 }
 
                 // Cria registro de movimento
@@ -439,13 +445,9 @@ export class ProductService {
                     },
                 });
 
-                return true; // dedução realizada com sucesso
-            });
-
-            if (deducted) {
                 result.deducted++;
             }
-        }
+        });
 
         return result;
     }

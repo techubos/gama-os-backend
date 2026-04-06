@@ -3,5 +3,6 @@ import './stock.listener.js';
 import './audit.listener.js';
 import './notification.listener.js';
 import './crm.listener.js';
+import { logger } from '../../config/logger.js';
 
-console.log('[EventBus] Todos os listeners do sistema foram inicializados.');
+logger.info('[EventBus] Todos os listeners do sistema foram inicializados.');

@@ -12,11 +12,28 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { prisma } from './config/database.js';
 import { redis } from './config/redis.js';
+import { ONE_YEAR_SECONDS, ONE_HOUR_SECONDS } from './constants.js';
 
 // Middleware
 import { errorHandler } from './middleware/error-handler.js';
 import { requestIdMiddleware } from './middleware/request-id.js';
 import { requestLogger } from './middleware/request-logger.js';
+
+/**
+ * Helper para extrair router de módulos carregados dinamicamente.
+ * Lida com a diferença entre ESM e CommonJS:
+ * - ESM: mod.default (pode ser o router diretamente ou { default: router })
+ * - CommonJS: mod.default.default (wrapped pelo sistema de módulos do Node)
+ */
+function extractRouter(mod: any): any {
+    if (!mod) return null;
+    // CommonJS wrapped: { default: { default: router } }
+    if (mod.default?.default) return mod.default.default;
+    // Normal: { default: router } ou { router }
+    if (mod.default) return mod.default;
+    // Direct export
+    return mod;
+}
 import { authenticate as _authMiddleware } from './middleware/auth.js';
 import { injectTenant as _tenantMiddleware } from './middleware/tenant.js';
 import { globalRbacMiddleware } from './middleware/global-rbac.js';
@@ -44,11 +61,11 @@ const app = express();
 const corsOptions: cors.CorsOptions = {
     origin: (origin, callback) => {
         // Enforce logging for the auditoria maxima
-        console.log(`[DEBUG] CORS Request from origin: ${origin}`);
+        logger.debug(`CORS Request from origin: ${origin}`);
         if (!origin || env.CORS_ORIGINS.includes(origin) || env.NODE_ENV === 'development') {
             callback(null, true);
         } else {
-            console.warn(`[WARN] CORS Blocked for origin: ${origin}`);
+            logger.warn(`CORS Blocked for origin: ${origin}`);
             callback(new Error('Not allowed by CORS'));
         }
     },
@@ -92,7 +109,7 @@ app.use((_req, res, next) => {
     res.setHeader('X-XSS-Protection', '1; mode=block');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=()');
     if (env.NODE_ENV === 'production') {
-        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        res.setHeader('Strict-Transport-Security', `max-age=${ONE_YEAR_SECONDS}; includeSubDomains`);
     }
     next();
 });
@@ -126,8 +143,13 @@ app.get('/uploads/:type/:filename', _authMiddleware as any, _tenantMiddleware as
         }
 
         // Sanitize filename — prevent path traversal
-        if (!filename || !/^[a-zA-Z0-9\-_\.]+$/.test(filename)) {
+        // Reject any path traversal attempts
+        if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
             return res.status(400).json({ success: false, error: 'Invalid filename' });
+        }
+        // Only allow safe characters with extension (stricter pattern)
+        if (!/^[a-zA-Z0-9\-_]+\.[a-zA-Z0-9]+$/.test(filename)) {
+            return res.status(400).json({ success: false, error: 'Invalid filename format' });
         }
 
         const filePath = path.resolve(process.cwd(), 'uploads', type, filename);
@@ -143,7 +165,7 @@ app.get('/uploads/:type/:filename', _authMiddleware as any, _tenantMiddleware as
             '.heic': 'image/heic', '.heif': 'image/heif',
         };
         res.setHeader('Content-Type', contentTypes[ext] || 'application/octet-stream');
-        res.setHeader('Cache-Control', 'private, max-age=3600');
+        res.setHeader('Cache-Control', `private, max-age=${ONE_HOUR_SECONDS}`);
         fs.createReadStream(filePath).pipe(res);
     } catch (error) {
         next(error);
@@ -231,6 +253,7 @@ app.post('/api/public/quotes/:id/reject', (req, res, next) => QuoteController.re
 async function setupRoutes() {
     logger.info('Loading routes dynamically...');
 
+    logger.debug('Starting route imports...');
     const [
         authMod,
         clientMod,
@@ -263,8 +286,13 @@ async function setupRoutes() {
         publicCatalogMod,
         pdvMod,
         trialMod,
+        subscriptionMod,
+        adminMod,
+        onboardingMod,
+        couponMod,
+        affiliateMod,
     ] = await Promise.all([
-        console.log('[DEBUG] Starting route imports...') || import('./modules/auth/auth.routes.js'),
+        import('./modules/auth/auth.routes.js'),
         import('./modules/clients/client.routes.js'),
         import('./modules/service-orders/service-order.routes.js'),
         import('./modules/service-orders/os-photo.routes.js'),
@@ -295,40 +323,50 @@ async function setupRoutes() {
         import('./modules/public/public-catalog.routes.js'),
         import('./modules/pdv_v2/pdv.routes.js'),
         import('./modules/trial/trial.routes.js'),
+        import('./modules/subscription/subscription.routes.js'),
+        import('./modules/admin/admin.routes.js'),
+        import('./modules/onboarding/onboarding.routes.js'),
+        import('./modules/coupons/coupon.routes.js'),
+        import('./modules/affiliates/affiliate.routes.js'),
     ]);
 
-    // Extract routes from modules (handle both default and named exports)
-    const authRoutes = authMod.authRoutes || authMod.default;
-    const clientRoutes = clientMod.clientRoutes || clientMod.default;
-    const serviceOrderRoutes = serviceOrderMod.serviceOrderRoutes || serviceOrderMod.default;
-    const osPhotoRoutes = osPhotoMod.osPhotoRoutes || osPhotoMod.default;
-    const productRoutes = productMod.productRoutes || productMod.default;
-    const cardMachineRoutes = cardMachineMod.cardMachineRoutes || cardMachineMod.default;
-    const saleRoutes = saleMod.saleRoutes || saleMod.default;
-    const deviceRoutes = deviceMod.deviceRoutes || deviceMod.default;
-    const devicePurchaseRoutes = devicePurchaseMod.devicePurchaseRoutes || devicePurchaseMod.default;
-    const deviceTradeInRoutes = deviceTradeInMod.deviceTradeInRoutes || deviceTradeInMod.default;
-    const deviceSaleRoutes = deviceSaleMod.deviceSaleRoutes || deviceSaleMod.default;
-    const deviceDemandRoutes = deviceDemandMod.deviceDemandRoutes || deviceDemandMod.default;
-    const cashRegisterRoutes = cashRegisterMod.cashRegisterRoutes || cashRegisterMod.default;
-    const financeRoutes = financeMod.financeRoutes || financeMod.default;
-    const employeeRoutes = employeeMod.employeeRoutes || employeeMod.default;
-    const goalRoutes = goalMod.goalRoutes || goalMod.default;
-    const teamRoutes = teamMod.default as any;
-    const warrantyRoutes = warrantyMod.warrantyRoutes || warrantyMod.default;
-    const quoteRoutes = quoteMod.quoteRoutes || quoteMod.default;
-    const taskRoutes = taskMod.taskRoutes || taskMod.default;
-    const auditRoutes = auditMod.default as any;
-    const reportRoutes = reportMod.default as any;
-    const printRoutes = printMod.default as any;
-    const storeRoutes = storeMod.storeRoutes || storeMod.default;
-    const uploadRoutes = uploadMod.uploadRoutes || uploadMod.default;
-    const dashboardRoutes = dashboardMod.dashboardRoutes || dashboardMod.default;
-    const suggestionRoutes = suggestionMod.default as any;
-    const systemRoutes = systemMod.systemRoutes || systemMod.default;
-    const publicCatalogRoutes = publicCatalogMod.publicCatalogRoutes || publicCatalogMod.default;
-    const pdvRoutesV2 = pdvMod.pdvRoutesV2 || pdvMod.default;
-    const trialRoutes = trialMod.default as any;
+    // Extract routes from modules (handle both ESM and CommonJS wrapped exports)
+    const authRoutes = authMod.authRoutes || extractRouter(authMod);
+    const clientRoutes = clientMod.clientRoutes || extractRouter(clientMod);
+    const serviceOrderRoutes = serviceOrderMod.serviceOrderRoutes || extractRouter(serviceOrderMod);
+    const osPhotoRoutes = osPhotoMod.osPhotoRoutes || extractRouter(osPhotoMod);
+    const productRoutes = productMod.productRoutes || extractRouter(productMod);
+    const cardMachineRoutes = cardMachineMod.cardMachineRoutes || extractRouter(cardMachineMod);
+    const saleRoutes = saleMod.saleRoutes || extractRouter(saleMod);
+    const deviceRoutes = deviceMod.deviceRoutes || extractRouter(deviceMod);
+    const devicePurchaseRoutes = devicePurchaseMod.devicePurchaseRoutes || extractRouter(devicePurchaseMod);
+    const deviceTradeInRoutes = deviceTradeInMod.deviceTradeInRoutes || extractRouter(deviceTradeInMod);
+    const deviceSaleRoutes = deviceSaleMod.deviceSaleRoutes || extractRouter(deviceSaleMod);
+    const deviceDemandRoutes = deviceDemandMod.deviceDemandRoutes || extractRouter(deviceDemandMod);
+    const cashRegisterRoutes = cashRegisterMod.cashRegisterRoutes || extractRouter(cashRegisterMod);
+    const financeRoutes = financeMod.financeRoutes || extractRouter(financeMod);
+    const employeeRoutes = employeeMod.employeeRoutes || extractRouter(employeeMod);
+    const goalRoutes = goalMod.goalRoutes || extractRouter(goalMod);
+    const teamRoutes = extractRouter(teamMod);
+    const warrantyRoutes = warrantyMod.warrantyRoutes || extractRouter(warrantyMod);
+    const quoteRoutes = quoteMod.quoteRoutes || extractRouter(quoteMod);
+    const taskRoutes = taskMod.taskRoutes || extractRouter(taskMod);
+    const auditRoutes = extractRouter(auditMod);
+    const reportRoutes = extractRouter(reportMod);
+    const printRoutes = extractRouter(printMod);
+    const storeRoutes = storeMod.storeRoutes || extractRouter(storeMod);
+    const uploadRoutes = uploadMod.uploadRoutes || extractRouter(uploadMod);
+    const dashboardRoutes = dashboardMod.dashboardRoutes || extractRouter(dashboardMod);
+    const suggestionRoutes = extractRouter(suggestionMod);
+    const systemRoutes = systemMod.systemRoutes || extractRouter(systemMod);
+    const publicCatalogRoutes = publicCatalogMod.publicCatalogRoutes || extractRouter(publicCatalogMod);
+    const pdvRoutesV2 = pdvMod.pdvRoutesV2 || extractRouter(pdvMod);
+    const trialRoutes = extractRouter(trialMod);
+    const subscriptionRoutes = subscriptionMod.subscriptionRoutes || extractRouter(subscriptionMod);
+    const adminRoutes = extractRouter(adminMod);
+    const onboardingRoutes = extractRouter(onboardingMod);
+    const couponRoutes = couponMod.couponRoutes || extractRouter(couponMod);
+    const affiliateRoutes = affiliateMod.affiliateRoutes || extractRouter(affiliateMod);
 
     // Register all routes
     app.use('/api/auth', authRoutes);
@@ -362,6 +400,11 @@ async function setupRoutes() {
     app.use('/api/public/catalogo', publicCatalogRoutes);
     app.use('/api/pdv_v2', pdvRoutesV2);
     app.use('/api/trial', trialRoutes);
+    app.use('/api/subscription', subscriptionRoutes);
+    app.use('/api/admin', adminRoutes);
+    app.use('/api/onboarding', onboardingRoutes);
+    app.use('/api/coupons', couponRoutes);
+    app.use('/api/affiliates', affiliateRoutes);
 
     logger.info('All routes loaded successfully');
 

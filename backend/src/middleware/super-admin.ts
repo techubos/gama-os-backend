@@ -1,11 +1,12 @@
-import { Request, Response, NextFunction } from 'express';
+import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { AuthenticatedRequest } from '../types/index.js';
 
 /**
  * Middleware para verificar se o usuário é SUPER_ADMIN
  * Fonte de verdade para acesso a rotas administrativas globais
+ * MID-9: Properly typed as Express RequestHandler
  */
-export function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+export const requireSuperAdmin: RequestHandler = (req, res, next) => {
     const user = (req as AuthenticatedRequest).user;
     
     if (!user) {

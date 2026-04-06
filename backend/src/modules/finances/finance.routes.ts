@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../middleware/auth.js';
 import { injectTenant } from '../../middleware/tenant.js';
 import { requirePermission } from '../../middleware/permissions.js';
+import { requireFeature } from '../../middleware/plan-guard.middleware.js';
 import { microCache } from '../../middleware/cache.middleware.js';
 import { FinanceController } from './finance.controller.js';
 
@@ -9,6 +10,7 @@ const router = Router();
 
 router.use(authenticate);
 router.use(injectTenant);
+router.use(requireFeature('FINANCEIRO_CONTAS_BANCARIAS')); // base: ESCALA+
 
 // Bank Accounts
 router.get('/bank-accounts', requirePermission('financial:read'), FinanceController.listBankAccounts);
@@ -32,10 +34,10 @@ router.delete('/transactions/:id', requirePermission('financial:write'), Finance
 
 // Dashboard & DRE
 router.get('/dashboard', requirePermission('financial:read'), microCache(5), FinanceController.getDashboard);
-router.get('/dre', requirePermission('financial:read'), microCache(5), FinanceController.getDre);
+router.get('/dre', requireFeature('FINANCEIRO_DRE'), requirePermission('financial:read'), microCache(5), FinanceController.getDre);
 
 // Reconciliation, Commissions & Adjustments
-router.get('/reconciliation', requirePermission('financial:read'), FinanceController.getReconciliation);
+router.get('/reconciliation', requireFeature('FINANCEIRO_CONCILIACAO'), requirePermission('financial:read'), FinanceController.getReconciliation);
 router.get('/commissions', requirePermission('financial:read'), FinanceController.getCommissions);
 router.post('/commissions/pay', requirePermission('financial:admin'), FinanceController.payCommissions);
 router.post('/commissions/cancel', requirePermission('financial:admin'), FinanceController.cancelCommissions);

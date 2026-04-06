@@ -30,7 +30,24 @@ export const createEmployeeSchema = z.object({
     maxDiscount: z.number().min(0).max(100).optional().nullable(),
 });
 
-export const updateEmployeeSchema = createEmployeeSchema.partial().extend({
+// Separate schema for updates - does NOT include role/permissions to prevent privilege escalation
+export const updateEmployeeSchema = z.object({
+    name: z.string().min(3, 'Nome deve ter no mínimo 3 caracteres').optional(),
+    email: z.string().email('Email inválido').optional(),
+    password: z.string().min(6, 'Senha deve ter no mínimo 6 caracteres').optional(),
+
+    // Novos campos
+    cpf: z.string().optional().nullable(),
+    phone: z.string().optional().nullable(),
+    hiringDate: z.string().optional().nullable(),
+    photo: z.string().optional().nullable(),
+    baseSalary: z.number().nonnegative().optional().nullable(),
+
+    // Suporte a múltiplas regras (Premium)
+    commissionRules: z.array(commissionRuleSchema).optional().default([]),
+
+    maxDiscount: z.number().min(0).max(100).optional().nullable(),
+
     isActive: z.boolean().optional(),
 });
 

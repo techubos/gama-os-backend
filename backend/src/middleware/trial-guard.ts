@@ -26,10 +26,17 @@ export async function trialGuard(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  // Skip if no authenticated user
+  // Skip if no authenticated user - BLOCK instead of skip
   const authReq = req as AuthenticatedRequest;
   if (!authReq.user || !authReq.storeId) {
-    return next();
+    res.status(401).json({
+      success: false,
+      error: {
+        code: 'UNAUTHORIZED',
+        message: 'Autenticação necessária.',
+      },
+    });
+    return;
   }
 
   // Skip allowed paths
@@ -40,12 +47,25 @@ export async function trialGuard(
   try {
     const store = await prisma.store.findUnique({
       where: { id: authReq.storeId },
-      select: { trialStatus: true },
+      select: { trialStatus: true, trialEndsAt: true },
     });
 
+    // CRITICAL: If store doesn't exist, BLOCK access instead of allowing
     if (!store) {
-      return next();
+      logger.warn('[TrialGuard] Store not found, blocking access', { storeId: authReq.storeId });
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'STORE_NOT_FOUND',
+          message: 'Loja não encontrada. Acesso negado.',
+        },
+      });
+      return;
     }
+
+    // Verificar expiração por data (camada extra de segurança)
+    const now = new Date();
+    const isExpiredByDate = store.trialEndsAt && store.trialEndsAt < now;
 
     switch (store.trialStatus) {
       case TrialStatus.PENDING:
@@ -59,26 +79,38 @@ export async function trialGuard(
         return;
 
       case TrialStatus.EXPIRED:
-        res.status(403).json({
-          success: false,
-          error: {
-            code: 'TRIAL_EXPIRED',
-            message: 'Seu período de teste encerrou.',
-          },
-        });
-        return;
-
       case TrialStatus.CANCELLED:
         res.status(403).json({
           success: false,
           error: {
-            code: 'ACCOUNT_CANCELLED',
-            message: 'Conta cancelada.',
+            code: store.trialStatus === TrialStatus.EXPIRED ? 'TRIAL_EXPIRED' : 'ACCOUNT_CANCELLED',
+            message: store.trialStatus === TrialStatus.EXPIRED
+              ? 'Seu período de teste encerrou.'
+              : 'Conta cancelada.',
           },
         });
         return;
 
       case TrialStatus.ACTIVE:
+        // Se ACTIVE mas a data já passou, expirar agora
+        if (isExpiredByDate) {
+          // Atualiza no banco (fire-and-forget, não bloqueia resposta)
+          prisma.store.update({
+            where: { id: authReq.storeId },
+            data: { trialStatus: TrialStatus.EXPIRED },
+          }).catch(() => {});
+
+          res.status(403).json({
+            success: false,
+            error: {
+              code: 'TRIAL_EXPIRED',
+              message: 'Seu período de teste encerrou.',
+            },
+          });
+          return;
+        }
+        return next();
+
       case TrialStatus.CONVERTED:
         return next();
     }

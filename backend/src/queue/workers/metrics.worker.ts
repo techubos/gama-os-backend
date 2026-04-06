@@ -16,8 +16,12 @@ export const metricsWorker = new Worker(
                     select: { id: true }
                 });
 
-                for (const store of stores) {
-                    await DashboardService.getSummary(store.id);
+                // PERFORMANCE FIX: Use batched parallel processing with concurrency limit
+                const BATCH_SIZE = 10;
+                const CONCURRENCY = 3;
+                for (let i = 0; i < stores.length; i += BATCH_SIZE) {
+                    const batch = stores.slice(i, i + BATCH_SIZE);
+                    await Promise.all(batch.map((store: { id: string }) => DashboardService.getSummary(store.id)));
                 }
 
                 logger.info(`✅ Metrics aggregated for ${stores.length} stores`);

@@ -92,35 +92,38 @@ export class ClientService {
      * Cria um novo cliente.
      */
     static async create(storeId: string, input: CreateClientInput) {
-        // Verificar duplicata por CPF/CNPJ dentro da loja
-        if (input.cpfCnpj) {
-            const existing = await prisma.client.findFirst({
-                where: { storeId, cpfCnpj: input.cpfCnpj },
-            });
-            if (existing) {
-                throw new ConflictError('Client with this CPF/CNPJ already exists');
+        // ✅ ATOMIC: Verificar duplicata e criar dentro da mesma transação
+        const client = await prisma.$transaction(async (tx: typeof prisma) => {
+            // Verificar duplicata por CPF/CNPJ dentro da loja
+            if (input.cpfCnpj) {
+                const existing = await tx.client.findFirst({
+                    where: { storeId, cpfCnpj: input.cpfCnpj },
+                });
+                if (existing) {
+                    throw new ConflictError('Client with this CPF/CNPJ already exists');
+                }
             }
-        }
 
-        const client = await prisma.client.create({
-            data: {
-                storeId,
-                ...input,
-                email: input.email || null,
-                phone: input.phone || null,
-                phone2: input.phone2 || null,
-                cpfCnpj: input.cpfCnpj || null,
-                birthDate: input.birthDate ? new Date(input.birthDate) : null,
-                zipCode: input.zipCode || null,
-                street: input.street || null,
-                number: input.number || null,
-                complement: input.complement || null,
-                neighborhood: input.neighborhood || null,
-                city: input.city || null,
-                state: input.state || null,
-                notes: input.notes || null,
-                source: input.source || null,
-            },
+            return await tx.client.create({
+                data: {
+                    storeId,
+                    ...input,
+                    email: input.email || null,
+                    phone: input.phone || null,
+                    phone2: input.phone2 || null,
+                    cpfCnpj: input.cpfCnpj || null,
+                    birthDate: input.birthDate ? new Date(input.birthDate) : null,
+                    zipCode: input.zipCode || null,
+                    street: input.street || null,
+                    number: input.number || null,
+                    complement: input.complement || null,
+                    neighborhood: input.neighborhood || null,
+                    city: input.city || null,
+                    state: input.state || null,
+                    notes: input.notes || null,
+                    source: input.source || null,
+                },
+            });
         });
 
         // Invalidar cache de lista

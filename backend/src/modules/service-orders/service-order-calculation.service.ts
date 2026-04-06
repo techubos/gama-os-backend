@@ -2,6 +2,7 @@ import {
     CalculateServiceOrderInput,
     CalculatePaymentInput,
 } from './service-order.schemas.js';
+import { logger } from '../../config/logger.js';
 
 export class ServiceOrderCalculationService {
     /**
@@ -17,7 +18,7 @@ export class ServiceOrderCalculationService {
      */
     static async calculatePayment(storeId: string, input: CalculatePaymentInput) {
         // storeId disponível para logging/futura validação de tarifas por loja
-        console.log(`[calculatePayment] storeId=${storeId} method=${input.method} amount=${input.amount}`);
+        logger.debug(`[calculatePayment] storeId=${storeId} method=${input.method} amount=${input.amount}`);
         const rates: Record<string, number> = {
             CASH: 0,
             PIX: 0.0099,

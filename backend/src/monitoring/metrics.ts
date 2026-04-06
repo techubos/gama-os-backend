@@ -1,5 +1,6 @@
 import client from 'prom-client';
 import { Request, Response, NextFunction } from 'express';
+import { logger } from '../config/logger.js';
 
 /**
  * Inicializa a coleta de métricas. Deve ser chamado no setup do servidor,
@@ -7,7 +8,7 @@ import { Request, Response, NextFunction } from 'express';
  */
 export const initMetrics = () => {
     client.collectDefaultMetrics();
-    console.log('[Metrics] Default metrics collection started.');
+    logger.info('[Metrics] Default metrics collection started.');
 };
 
 // 1. HTTP Requests Total

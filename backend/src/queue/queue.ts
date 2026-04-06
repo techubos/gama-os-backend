@@ -1,14 +1,8 @@
 import { Queue } from 'bullmq';
-import Redis from 'ioredis';
-import { env } from '../config/env.js';
-
-// BullMQ requires maxRetriesPerRequest to be null
-const connection = new Redis(env.REDIS_URL, {
-    maxRetriesPerRequest: null,
-});
+import { redis } from '../config/redis.js';
 
 export const systemQueue = new Queue('system-jobs', {
-    connection: connection as any,
+    connection: redis.duplicate() as any, // Duplicate to avoid sharing the main connection
     defaultJobOptions: {
         attempts: 3,
         backoff: {

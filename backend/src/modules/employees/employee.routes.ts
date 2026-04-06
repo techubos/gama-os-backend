@@ -3,12 +3,14 @@ import { EmployeeController } from './employee.controller.js';
 import { authenticate as requireAuth } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { injectTenant as requireTenant } from '../../middleware/tenant.js';
+import { requireFeature } from '../../middleware/plan-guard.middleware.js';
 import { microCache } from '../../middleware/cache.middleware.js';
 
 const router = Router();
 
 router.use(requireAuth);
 router.use(requireTenant);
+router.use(requireFeature('FUNCIONARIOS'));
 
 // GET /api/employees - Listar todos funcionários da loja
 router.get('/', requirePermission('employees:read'), EmployeeController.list);

@@ -6,7 +6,7 @@ import { logger } from '../config/logger.js';
 
 export class HealthService {
     static async getSystemHealth() {
-        const metrics = metricsService.getMetrics();
+        const metrics = await metricsService.getMetrics();
 
         const store = await prisma.store.findFirst();
         const storeId = store?.id || '';

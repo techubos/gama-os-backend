@@ -1,6 +1,7 @@
 import winston from 'winston';
 import { env } from './env.js';
 import { AsyncLocalStorage } from 'async_hooks';
+import { LOG_MAX_FILE_SIZE } from '../constants.js';
 
 // Async store para rastrear o requestId atual ao longo da requisição
 export const requestContext = new AsyncLocalStorage<{ requestId?: string }>();
@@ -67,14 +68,14 @@ if (env.NODE_ENV === 'production') {
         new winston.transports.File({
             filename: 'logs/error.log',
             level: 'error',
-            maxsize: 10 * 1024 * 1024, // 10MB
+            maxsize: LOG_MAX_FILE_SIZE,
             maxFiles: 5,
         })
     );
     loggerBase.add(
         new winston.transports.File({
             filename: 'logs/combined.log',
-            maxsize: 10 * 1024 * 1024,
+            maxsize: LOG_MAX_FILE_SIZE,
             maxFiles: 10,
         })
     );
@@ -83,7 +84,7 @@ if (env.NODE_ENV === 'production') {
         new winston.transports.File({
             filename: 'logs/security.log',
             level: 'warn', // security events usam warn
-            maxsize: 10 * 1024 * 1024,
+            maxsize: LOG_MAX_FILE_SIZE,
             maxFiles: 20,
         })
     );

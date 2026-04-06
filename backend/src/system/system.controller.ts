@@ -46,7 +46,7 @@ export class SystemController {
 
     static async getPerformance(_req: Request, res: Response) {
         try {
-            const metrics = metricsService.getMetrics();
+            const metrics = await metricsService.getMetrics();
             const load = metricsService.getLoad();
             const slowQueries = metricsService.getRecentSlowQueries();
 

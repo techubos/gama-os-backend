@@ -1,4 +1,5 @@
 import { Queue } from 'bullmq';
+import { ONE_SECOND_MS, WORKER_CLEAN_BATCH_SIZE } from '../constants.js';
 
 async function run() {
     console.log('🛠️ [WORKER RECOVERY] Re-evaluating system queues...');
@@ -28,14 +29,14 @@ async function recoverQueue(queue: Queue, name: string) {
         }
 
         // Wait a bit and check if they failed again
-        await new Promise(r => setTimeout(r, 1000));
+        await new Promise(r => setTimeout(r, ONE_SECOND_MS));
         const newFailedLength = await queue.getFailedCount();
         if (newFailedLength === 0) {
             console.log(`   [${name}] All jobs recovered successfully.`);
         } else {
             console.log(`   [${name}] ${newFailedLength} jobs failed again. Moving to terminal dead-letter / purging.`);
             // In a real system, you'd investigate. Here we clear them out for the test.
-            await queue.clean(0, 100, 'failed');
+            await queue.clean(0, WORKER_CLEAN_BATCH_SIZE, 'failed');
         }
     } else {
         console.log(`   [${name}] No failed jobs discovered.`);

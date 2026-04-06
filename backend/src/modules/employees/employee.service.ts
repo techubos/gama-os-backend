@@ -63,19 +63,6 @@ export class EmployeeService {
     }
 
     static async create(storeId: string, input: CreateEmployeeInput, userId: string) {
-        const existing = await prisma.user.findUnique({
-            where: {
-                email_storeId: {
-                    email: input.email,
-                    storeId,
-                },
-            },
-        });
-
-        if (existing) {
-            throw new ConflictError('Já existe um colaborador com este e-mail nesta loja');
-        }
-
         if (!input.password) {
             throw new AppError('Senha é obrigatória para novos colaboradores', 400);
         }
@@ -83,7 +70,22 @@ export class EmployeeService {
         const passwordHash = await bcrypt.hash(input.password, env.BCRYPT_ROUNDS || 10);
         const { password, commissionRules, ...userData } = input;
 
-        const employee = await prisma.$transaction(async (tx: any) => {
+        // ✅ ATOMIC: Verificar e-mail e criar dentro da mesma transação
+        const employee = await prisma.$transaction(async (tx: typeof prisma) => {
+            // Verificar duplicata por e-mail dentro da loja
+            const existing = await tx.user.findUnique({
+                where: {
+                    email_storeId: {
+                        email: input.email,
+                        storeId,
+                    },
+                },
+            });
+
+            if (existing) {
+                throw new ConflictError('Já existe um colaborador com este e-mail nesta loja');
+            }
+
             const user = await tx.user.create({
                 data: {
                     ...userData,
@@ -139,6 +141,10 @@ export class EmployeeService {
 
         const employee = await prisma.$transaction(async (tx: any) => {
             const updateData: any = { ...userData };
+
+            // Force role/permissions to remain unchanged - prevent privilege escalation
+            delete updateData.role;
+            delete updateData.permissions;
 
             if (password) {
                 updateData.passwordHash = await bcrypt.hash(password, env.BCRYPT_ROUNDS || 10);

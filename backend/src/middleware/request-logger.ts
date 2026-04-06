@@ -19,6 +19,20 @@ declare global {
 }
 
 /**
+ * Sanitize user-controlled input for logging.
+ * Removes newlines, control characters, and trims excessive length.
+ */
+function sanitizeForLog(value: string | undefined | null, maxLength = 500): string {
+    if (!value) return 'unknown';
+    // Remove newlines, carriage returns, tabs, and control characters
+    const sanitized = value
+        .replace(/[\r\n\t\x00-\x1F\x7F]/g, '')
+        .trim();
+    // Truncate if too long to prevent log injection
+    return sanitized.substring(0, maxLength);
+}
+
+/**
  * Middleware para logar detalhes de cada requisição HTTP.
  * Captura método, path, status code, duração e metadados de usuário/loja.
  */
@@ -26,6 +40,11 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
     const start = Date.now();
     const { method, originalUrl, ip } = req;
     const userAgent = req.get('user-agent') || 'unknown';
+
+    // Sanitize user-controlled inputs to prevent log injection
+    const safeUrl = sanitizeForLog(originalUrl);
+    const safeIp = sanitizeForLog(ip);
+    const safeUserAgent = sanitizeForLog(userAgent);
 
     // Injetar helpers de log no objeto req
     req.log = {
@@ -46,22 +65,22 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction) =
 
         const logData = {
             method,
-            path: originalUrl,
+            path: safeUrl,
             statusCode,
             durationMs,
             userId,
             storeId,
-            ip,
-            userAgent,
+            ip: safeIp,
+            userAgent: safeUserAgent,
             requestId: req.requestId
         };
 
         if (statusCode >= 500) {
-            logger.error(`Request Completed: ${method} ${originalUrl} - ${statusCode}`, logData);
+            logger.error(`Request Completed: ${method} ${safeUrl} - ${statusCode}`, logData);
         } else if (statusCode >= 400) {
-            logger.warn(`Request Completed: ${method} ${originalUrl} - ${statusCode}`, logData);
+            logger.warn(`Request Completed: ${method} ${safeUrl} - ${statusCode}`, logData);
         } else {
-            logger.info(`Request Completed: ${method} ${originalUrl} - ${statusCode}`, logData);
+            logger.info(`Request Completed: ${method} ${safeUrl} - ${statusCode}`, logData);
         }
     });
 

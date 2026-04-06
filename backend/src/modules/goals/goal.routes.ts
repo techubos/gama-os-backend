@@ -3,11 +3,13 @@ import { GoalController } from './goal.controller.js';
 import { authenticate as requireAuth } from '../../middleware/auth.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { injectTenant as requireTenant } from '../../middleware/tenant.js';
+import { requireFeature } from '../../middleware/plan-guard.middleware.js';
 
 const router = Router();
 
 router.use(requireAuth);
 router.use(requireTenant);
+router.use(requireFeature('METAS'));
 
 // GET /api/goals - Listar metas
 router.get('/', requirePermission('goals:read'), GoalController.list);

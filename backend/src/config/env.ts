@@ -21,6 +21,16 @@ export const env = {
     FORCE_SECURE_COOKIES: process.env.FORCE_SECURE_COOKIES === 'true',
     SENTRY_DSN: process.env.SENTRY_DSN || '',
     PUBLIC_WEB_URL: process.env.PUBLIC_WEB_URL || 'http://localhost:3000',
+    // Asaas Payment Gateway
+    ASAAS_API_KEY: process.env.ASAAS_API_KEY || '',
+    ASAAS_WEBHOOK_TOKEN: process.env.ASAAS_WEBHOOK_TOKEN || '',
+    // S3 Configuration for distributed deployments
+    S3_BUCKET: process.env.S3_BUCKET || '',
+    S3_REGION: process.env.S3_REGION || '',
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID || '',
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY || '',
+    // Public API URL for distributed health checks
+    PUBLIC_API_URL: process.env.PUBLIC_API_URL || '',
 } as const;
 
 // Validação de variáveis obrigatórias

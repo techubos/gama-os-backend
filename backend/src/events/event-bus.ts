@@ -1,6 +1,12 @@
 import { EventEmitter } from 'events';
 
-class AppEventBus extends EventEmitter { }
+class AppEventBus extends EventEmitter {
+    constructor() {
+        super();
+        // Prevent memory leak from listener accumulation
+        this.setMaxListeners(50);
+    }
+}
 
 export const EventBus = new AppEventBus();
 

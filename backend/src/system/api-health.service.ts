@@ -3,7 +3,8 @@ import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 
 export class ApiHealthService {
-    private static baseUrl = `http://localhost:${process.env.PORT || 3001}`;
+    // Use PUBLIC_API_URL for distributed deployments, fallback to localhost for single-instance
+    private static baseUrl = process.env.PUBLIC_API_URL || `http://localhost:${process.env.PORT || 3001}`;
 
     static async check(): Promise<{ status: 'ok' | 'warning' | 'error'; results: any }> {
         const endpoints = [

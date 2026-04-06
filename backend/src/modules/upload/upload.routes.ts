@@ -9,39 +9,77 @@ import { injectTenant } from '../../middleware/tenant.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { logger } from '../../config/logger.js';
 import { unsafePrisma } from '../../config/database.js';
+import { env } from '../../config/env.js';
 
 // ────────────────────────────────────────
 // CONFIGURAÇÃO DE UPLOAD
 // ────────────────────────────────────────
+// S3 Configuration for distributed deployments
+const useS3 = !!(env.S3_BUCKET && env.S3_REGION);
+
+// Local upload directories (fallback for single-instance)
 const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'generic');
 const DEVICE_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'device-photos');
 
-// Cria diretório se não existir
-if (!fs.existsSync(UPLOAD_DIR)) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
-if (!fs.existsSync(DEVICE_UPLOAD_DIR)) {
-    fs.mkdirSync(DEVICE_UPLOAD_DIR, { recursive: true });
+// Create local directories if not using S3
+if (!useS3) {
+    if (!fs.existsSync(UPLOAD_DIR)) {
+        fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(DEVICE_UPLOAD_DIR)) {
+        fs.mkdirSync(DEVICE_UPLOAD_DIR, { recursive: true });
+    }
 }
 
-const storage = multer.diskStorage({
+// S3 upload helper - only used when S3 is configured, types are optional
+const uploadToS3 = async (buffer: Buffer, key: string, mimetype: string): Promise<string> => {
+    // @ts-ignore - S3 types optional, only needed when S3_BUCKET is configured
+    const { S3Client, PutObjectCommand } = await import('@aws-sdk/client-s3');
+    const s3 = new S3Client({
+        region: env.S3_REGION!,
+        credentials: env.S3_ACCESS_KEY_ID ? {
+            accessKeyId: env.S3_ACCESS_KEY_ID,
+            secretAccessKey: env.S3_SECRET_ACCESS_KEY!,
+        } : undefined,
+    });
+
+    await s3.send(new PutObjectCommand({
+        Bucket: env.S3_BUCKET!,
+        Key: key,
+        Body: buffer,
+        ContentType: mimetype,
+    }));
+
+    return `https://${env.S3_BUCKET}.s3.${env.S3_REGION}.amazonaws.com/${key}`;
+};
+
+// Memory storage for S3 uploads (files staged in memory then uploaded)
+const memoryStorage = multer.memoryStorage();
+
+const generateFilename = (originalname: string): string => {
+    const ext = path.extname(originalname) || '.jpg';
+    return `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
+};
+
+// Configure storage strategy based on environment
+const storage = useS3 ? memoryStorage : multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
     filename: (_req, file, cb) => {
-        const ext = path.extname(file.originalname) || '.jpg';
-        const name = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
-        cb(null, name);
+        cb(null, generateFilename(file.originalname));
     },
 });
-const deviceStorage = multer.diskStorage({
+
+const deviceStorage = useS3 ? memoryStorage : multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, DEVICE_UPLOAD_DIR),
     filename: (_req, file, cb) => {
-        const ext = path.extname(file.originalname) || '.jpg';
-        const name = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`;
-        cb(null, name);
+        cb(null, generateFilename(file.originalname));
     },
 });
 
 const fileFilter = (_req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
+    // SECURITY NOTE: Mimetype validation can be bypassed by attackers as it's user-controlled.
+    // For production, implement magic byte validation to verify actual file type.
+    // Current implementation relies on mimetype for simplicity.
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
     if (allowed.includes(file.mimetype)) {
         cb(null, true);
@@ -80,12 +118,30 @@ router.post(
                 throw new AppError('Nenhum arquivo enviado.', 400);
             }
 
-            const results = files.map(file => ({
-                filename: file.filename,
-                originalName: file.originalname,
-                mimeType: file.mimetype,
-                sizeBytes: file.size,
-                url: `/uploads/generic/${file.filename}`,
+            const results = await Promise.all(files.map(async file => {
+                const filename = generateFilename(file.originalname);
+
+                if (useS3) {
+                    // Upload directly to S3 from memory buffer
+                    const key = `uploads/generic/${filename}`;
+                    const url = await uploadToS3(file.buffer, key, file.mimetype);
+                    return {
+                        filename,
+                        originalName: file.originalname,
+                        mimeType: file.mimetype,
+                        sizeBytes: file.size,
+                        url,
+                    };
+                }
+
+                // Local filesystem fallback
+                return {
+                    filename: file.filename,
+                    originalName: file.originalname,
+                    mimeType: file.mimetype,
+                    sizeBytes: file.size,
+                    url: `/uploads/generic/${file.filename}`,
+                };
             }));
 
             logger.info(`Upload genérico: ${results.length} arquivos salvos.`);
@@ -112,12 +168,30 @@ router.post(
                 throw new AppError('Nenhum arquivo enviado.', 400);
             }
 
-            const results = files.map(file => ({
-                filename: file.filename,
-                originalName: file.originalname,
-                mimeType: file.mimetype,
-                sizeBytes: file.size,
-                url: `/uploads/device-photos/${file.filename}`,
+            const results = await Promise.all(files.map(async file => {
+                const filename = generateFilename(file.originalname);
+
+                if (useS3) {
+                    // Upload directly to S3 from memory buffer
+                    const key = `uploads/device-photos/${filename}`;
+                    const url = await uploadToS3(file.buffer, key, file.mimetype);
+                    return {
+                        filename,
+                        originalName: file.originalname,
+                        mimeType: file.mimetype,
+                        sizeBytes: file.size,
+                        url,
+                    };
+                }
+
+                // Local filesystem fallback
+                return {
+                    filename: file.filename,
+                    originalName: file.originalname,
+                    mimeType: file.mimetype,
+                    sizeBytes: file.size,
+                    url: `/uploads/device-photos/${file.filename}`,
+                };
             }));
 
             logger.info(`Upload device-photos: ${results.length} arquivos salvos.`);
@@ -144,15 +218,31 @@ router.post(
                 throw new AppError('Nenhum arquivo enviado.', 400);
             }
 
-            const result = {
-                filename: file.filename,
-                originalName: file.originalname,
-                mimeType: file.mimetype,
-                sizeBytes: file.size,
-                url: `/uploads/generic/${file.filename}`,
-            };
+            const filename = generateFilename(file.originalname);
+            let result: any;
 
-            logger.info(`Upload genérico individual: ${file.filename} salvo.`);
+            if (useS3) {
+                // Upload directly to S3 from memory buffer
+                const key = `uploads/generic/${filename}`;
+                const url = await uploadToS3(file.buffer, key, file.mimetype);
+                result = {
+                    filename,
+                    originalName: file.originalname,
+                    mimeType: file.mimetype,
+                    sizeBytes: file.size,
+                    url,
+                };
+            } else {
+                result = {
+                    filename: file.filename,
+                    originalName: file.originalname,
+                    mimeType: file.mimetype,
+                    sizeBytes: file.size,
+                    url: `/uploads/generic/${file.filename}`,
+                };
+            }
+
+            logger.info(`Upload genérico individual: ${filename} salvo.`);
 
             res.status(201).json({
                 success: true,
@@ -176,15 +266,31 @@ router.post(
                 throw new AppError('Nenhum arquivo enviado.', 400);
             }
 
-            const result = {
-                filename: file.filename,
-                originalName: file.originalname,
-                mimeType: file.mimetype,
-                sizeBytes: file.size,
-                url: `/uploads/device-photos/${file.filename}`,
-            };
+            const filename = generateFilename(file.originalname);
+            let result: any;
 
-            logger.info(`Upload device-photos individual: ${file.filename} salvo.`);
+            if (useS3) {
+                // Upload directly to S3 from memory buffer
+                const key = `uploads/device-photos/${filename}`;
+                const url = await uploadToS3(file.buffer, key, file.mimetype);
+                result = {
+                    filename,
+                    originalName: file.originalname,
+                    mimeType: file.mimetype,
+                    sizeBytes: file.size,
+                    url,
+                };
+            } else {
+                result = {
+                    filename: file.filename,
+                    originalName: file.originalname,
+                    mimeType: file.mimetype,
+                    sizeBytes: file.size,
+                    url: `/uploads/device-photos/${file.filename}`,
+                };
+            }
+
+            logger.info(`Upload device-photos individual: ${filename} salvo.`);
 
             res.status(201).json({
                 success: true,
@@ -217,7 +323,12 @@ router.get(
             const userId = (req as any).user?.sub;
             
             // Validar parâmetros
-            if (!filename || !/^[a-zA-Z0-9\-_\.]+$/.test(filename)) {
+            // Reject any path traversal attempts
+            if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+                throw new AppError('Nome de arquivo inválido', 400);
+            }
+            // Only allow safe characters with extension (stricter pattern)
+            if (!/^[a-zA-Z0-9\-_]+\.[a-zA-Z0-9]+$/.test(filename)) {
                 throw new AppError('Nome de arquivo inválido', 400);
             }
             
@@ -228,9 +339,9 @@ router.get(
             // Validar ownership baseado no tipo
             if (type === 'os-photos') {
                 // Para fotos de OS, verificar se pertence à loja do usuário
-                // ⚠️ unsafePrisma: busca cross-tenant por filename para validar ownership
+                // Busca only dentro do storeId do usuário para evitar cross-tenant
                 const osPhoto = await unsafePrisma.oSPhoto.findFirst({
-                    where: { filename: filename }
+                    where: { filename: filename, storeId: userStoreId }
                 });
                 
                 if (!osPhoto) {
@@ -260,7 +371,9 @@ router.get(
                 if (!hasOwnership) {
                     // Também verificar se o arquivo existe - se não existir é 404
                     const filePath = path.resolve(process.cwd(), 'uploads', 'generic', filename);
-                    if (!fs.existsSync(filePath)) {
+                    try {
+                        await fs.promises.stat(filePath);
+                    } catch {
                         throw new AppError('Arquivo não encontrado', 404);
                     }
                     // Arquivo existe mas não pertence a nenhum produto da loja
@@ -283,7 +396,9 @@ router.get(
 
                 if (!hasOwnership) {
                     const filePath = path.resolve(process.cwd(), 'uploads', 'device-photos', filename);
-                    if (!fs.existsSync(filePath)) {
+                    try {
+                        await fs.promises.stat(filePath);
+                    } catch {
                         throw new AppError('Arquivo não encontrado', 404);
                     }
                     logger.warn(`Device photo ownership failed: ${filename} by store ${userStoreId}`);
@@ -293,8 +408,11 @@ router.get(
             
             // Buscar arquivo
             const filePath = path.resolve(process.cwd(), 'uploads', type, filename);
-            
-            if (!fs.existsSync(filePath)) {
+
+            // Use async stat instead of blocking existsSync
+            try {
+                await fs.promises.stat(filePath);
+            } catch {
                 throw new AppError('Arquivo não encontrado', 404);
             }
             

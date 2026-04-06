@@ -1,6 +1,14 @@
 import { PrismaClient } from '@prisma/client';
 import fs from 'fs';
 import path from 'path';
+import {
+    INITIAL_HEALTH_SCORE,
+    HEALTH_SCORE_EXCELLENT,
+    HEALTH_SCORE_WARNING,
+    USEFFECT_SCAN_LOOKAHEAD,
+    PROMISE_CATCH_SCAN_LOOKAHEAD,
+    SLOW_ENDPOINT_THRESHOLD_MS
+} from '../constants.js';
 
 const prisma = new PrismaClient();
 
@@ -14,7 +22,7 @@ interface DoctorFinding {
 
 export class SystemDoctor {
     private findings: DoctorFinding[] = [];
-    private healthScore = 100;
+    private healthScore = INITIAL_HEALTH_SCORE;
 
     public async run() {
         console.log('🩺 [SYSTEM DOCTOR] Starting automated diagnostic scan...\n');
@@ -194,7 +202,7 @@ export class SystemDoctor {
                     if ((line.includes('useEffect(') || line.includes('React.useEffect(')) && (line.includes('=>') || line.includes('function'))) {
                         let hasDeps = false;
                         // Scan next 40 lines for the closing deps array
-                        for (let j = i; j < Math.min(i + 40, lines.length); j++) {
+                        for (let j = i; j < Math.min(i + USEFFECT_SCAN_LOOKAHEAD, lines.length); j++) {
                             const lookaheadLine = lines[j];
                             if (lookaheadLine.includes('}, [') ||
                                 lookaheadLine.includes('], )') ||
@@ -213,7 +221,7 @@ export class SystemDoctor {
                     if (line.includes('.then(') && !line.includes('dynamic(') && !line.includes('import(')) {
                         let hasCatch = false;
                         // Scan current and next 20 lines for .catch(
-                        for (let j = i; j < Math.min(i + 20, lines.length); j++) {
+                        for (let j = i; j < Math.min(i + PROMISE_CATCH_SCAN_LOOKAHEAD, lines.length); j++) {
                             if (lines[j].includes('.catch(')) {
                                 hasCatch = true;
                                 break;
@@ -309,7 +317,7 @@ export class SystemDoctor {
                 const lines = content.split('\n');
                 for (const line of lines) {
                     if (line.includes('Tenant Guard Violation')) tenantViolations++;
-                    if (line.match(/(\d{3,})\s*ms/) && parseInt(line.match(/(\d{3,})\s*ms/)?.[1] || '0') > 300) {
+                    if (line.match(/(\d{3,})\s*ms/) && parseInt(line.match(/(\d{3,})\s*ms/)?.[1] || '0') > SLOW_ENDPOINT_THRESHOLD_MS) {
                         slowEndpoints++;
                     }
                 }
@@ -350,7 +358,7 @@ export class SystemDoctor {
             malus += penalties[finding.severity];
         }
 
-        this.healthScore = Math.max(0, 100 - malus);
+        this.healthScore = Math.max(0, INITIAL_HEALTH_SCORE - malus);
     }
 
     private generateReport() {
@@ -359,9 +367,9 @@ export class SystemDoctor {
         report += `**System Health Score:** ${this.healthScore}/100\n`;
         report += `**Generated:** ${new Date().toISOString()}\n\n`;
 
-        if (this.healthScore >= 90) {
+        if (this.healthScore >= HEALTH_SCORE_EXCELLENT) {
             report += `🟢 System is operating under Excellent limits.\n\n`;
-        } else if (this.healthScore >= 70) {
+        } else if (this.healthScore >= HEALTH_SCORE_WARNING) {
             report += `🟡 System is operating with Warnings. Degradation risks present.\n\n`;
         } else {
             report += `🔴 System is in Critical state. Immediate intervention required!\n\n`;

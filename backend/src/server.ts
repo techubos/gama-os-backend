@@ -3,12 +3,12 @@
 
 async function boot() {
     try {
-        console.log('--- GAMA OS BOOT SEQUENCE START ---');
-
         // 1. Carregar configuração e logs
         const { env } = await import('./config/env.js');
         const { logger } = await import('./config/logger.js');
         const { initMetrics } = await import('./monitoring/metrics.js');
+
+        logger.info('--- GAMA OS BOOT SEQUENCE START ---');
 
         logger.info('Starting GAMA OS Bootstrap...');
 
@@ -26,32 +26,31 @@ async function boot() {
         logger.info(`Redis connected: ${redisPing}`);
 
         // 4. Carregar App e Rotas
-        console.log('[DEBUG] Iniciando carregamento do app.ts...');
+        logger.debug('Iniciando carregamento do app.ts...');
         const { app, setupRoutes } = await import('./app.js');
-        console.log('[DEBUG] app.js carregado com sucesso');
-        console.log('[DEBUG] app.js carregado com sucesso');
+        logger.debug('app.js carregado com sucesso');
         await setupRoutes();
         logger.info('App and Routes loaded');
 
         // 5. Carregar Periféricos (Listeners, Workers, Schedulers)
         logger.info('Loading peripheral systems...');
         
-        console.log('[DEBUG] Carregando event listeners...');
+        logger.debug('Carregando event listeners...');
         await import('./events/listeners/index.js');
-        console.log('[DEBUG] Event listeners carregados');
-        
-        console.log('[DEBUG] Carregando queue workers...');
-        await import('./queue/workers/index.js');
-        console.log('[DEBUG] Queue workers carregados');
-        
-        console.log('[DEBUG] Carregando warranty expiration worker...');
-        await import('./workers/warranty-expiration.worker.js');
-        console.log('[DEBUG] Warranty worker carregado');
+        logger.debug('Event listeners carregados');
 
-        console.log('[DEBUG] Carregando scheduler...');
+        logger.debug('Carregando queue workers...');
+        await import('./queue/workers/index.js');
+        logger.debug('Queue workers carregados');
+
+        logger.debug('Carregando warranty expiration worker...');
+        await import('./workers/warranty-expiration.worker.js');
+        logger.debug('Warranty worker carregado');
+
+        logger.debug('Carregando scheduler...');
         const { setupScheduler } = await import('./workers/scheduler.js');
         await setupScheduler();
-        console.log('[DEBUG] Scheduler configurado');
+        logger.debug('Scheduler configurado');
         
         logger.info('Peripheral systems initialized');
 
@@ -75,6 +74,7 @@ async function boot() {
         process.on('SIGINT', () => shutdown('SIGINT'));
 
     } catch (error) {
+        // Note: logger may not be available if config/logger.js import failed
         console.error('FATAL SYSTEM BOOT ERROR:', error);
         process.exit(1);
     }

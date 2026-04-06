@@ -3,6 +3,7 @@ import { QuoteController } from './quote.controller.js';
 import { authenticate } from '../../middleware/auth.js';
 import { injectTenant } from '../../middleware/tenant.js';
 import { requirePermission } from '../../middleware/permissions.js';
+import { requireFeature } from '../../middleware/plan-guard.middleware.js';
 import { microCache } from '../../middleware/cache.middleware.js';
 import { validateBody, validateQuery } from '../../middleware/validate.js';
 import {
@@ -17,6 +18,7 @@ const router = Router();
 
 router.use(authenticate);
 router.use(injectTenant);
+router.use(requireFeature('ORCAMENTOS'));
 
 // GET /api/quotes
 router.get('/',

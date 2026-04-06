@@ -6,6 +6,7 @@ import { Prisma, GoalType } from '@prisma/client';
 import { PeriodService } from '../finances/period.service.js';
 import { DashboardMetrics, MonthlyHistory, RawPerformanceData, SimulateGoalOutput } from './goal.types.js';
 import { cacheService } from '../../services/cache.service.js';
+import { logger } from '../../config/logger.js';
 
 export class GoalService {
     static async list(storeId: string, userId?: string) {
@@ -143,7 +144,7 @@ export class GoalService {
                 deliveredCount: osDeliveredCount || 0
             };
         } catch (error) {
-            console.error('[GoalService.getRawPerformanceData] Erro:', error);
+            logger.error('[GoalService.getRawPerformanceData] Erro:', error);
             return { revenue: 0, pipeline: 0, count: 0, profit: 0, salesCount: 0, osCount: 0, deliveredCount: 0 };
         }
     }
@@ -210,39 +211,42 @@ export class GoalService {
             const daysInMonth = monthEnd.getUTCDate();
             const currentDay = now.getUTCDate();
 
-            const [sales, osPaid, osDelivered, activeMainGoal] = await Promise.all([
-                prisma.sale.findMany({ where: { storeId, status: 'COMPLETED', createdAt: { gte: monthStart, lte: monthEnd } }, select: { netAmount: true, createdAt: true }, take: 5000 }).catch(() => []),
-                prisma.serviceOrder.findMany({ 
-                    where: { 
-                        storeId, 
-                        status: 'DELIVERED', // PAID is not valid - use DELIVERED
-                        paidAmount: { gt: 0 },
-                        OR: [
-                            { deliveredAt: { gte: monthStart, lte: monthEnd } },
-                            { updatedAt: { gte: monthStart, lte: monthEnd } }
-                        ]
-                    }, 
-                    select: { paidAmount: true, deliveredAt: true, updatedAt: true },
-                    take: 5000 
-                }).catch(() => []),
-                prisma.serviceOrder.findMany({ 
-                    where: { storeId, status: 'DELIVERED', deliveredAt: { gte: monthStart, lte: monthEnd } }, 
-                    select: { id: true, deliveredAt: true },
-                    take: 5000 
-                }).catch(() => []),
+            // PERFORMANCE FIX: Use SQL aggregation instead of loading 5000 records and filtering in JS
+            // Batch load all needed data in single query per entity type
+            const [salesAgg, osPaidAgg, osDeliveredCount, activeMainGoal] = await Promise.all([
+                // Sales aggregation by day using SQL
+                prisma.$queryRaw<Array<{ day: number; total: bigint }>>`
+                    SELECT EXTRACT(DAY FROM "createdAt") as day, SUM("netAmount") as total
+                    FROM "Sale"
+                    WHERE "storeId" = ${storeId}
+                      AND status = 'COMPLETED'
+                      AND "createdAt" >= ${monthStart}
+                      AND "createdAt" <= ${monthEnd}
+                    GROUP BY EXTRACT(DAY FROM "createdAt")
+                `.catch(() => []),
+                // OS Paid aggregation by day using SQL
+                prisma.$queryRaw<Array<{ day: number; total: bigint }>>`
+                    SELECT EXTRACT(DAY FROM COALESCE("deliveredAt", "updatedAt")) as day, SUM("paidAmount") as total
+                    FROM "ServiceOrder"
+                    WHERE "storeId" = ${storeId}
+                      AND status = 'DELIVERED'
+                      AND "paidAmount" > 0
+                      AND ("deliveredAt" >= ${monthStart} AND "deliveredAt" <= ${monthEnd}
+                           OR "updatedAt" >= ${monthStart} AND "updatedAt" <= ${monthEnd})
+                    GROUP BY EXTRACT(DAY FROM COALESCE("deliveredAt", "updatedAt"))
+                `.catch(() => []),
+                prisma.serviceOrder.count({ where: { storeId, status: 'DELIVERED', deliveredAt: { gte: monthStart, lte: monthEnd } } }).catch(() => 0),
                 prisma.goal.findFirst({ where: { storeId, isActive: true, userId: null, type: 'REVENUE' }, orderBy: { createdAt: 'desc' } }).catch(() => null)
             ]);
 
+            // Build lookup maps for O(1) access
+            const salesMap = new Map(salesAgg.map((s: any) => [Number(s.day), Number(s.total)]));
+            const osPaidMap = new Map(osPaidAgg.map((o: any) => [Number(o.day), Number(o.total)]));
+
             const dailyEvolution = Array.from({ length: daysInMonth }).map((_, i) => {
                 const day = i + 1;
-                const daySales = sales.filter((s: any) => s.createdAt && s.createdAt.getUTCDate() === day).reduce((acc: number, s: any) => acc + Number(s.netAmount || 0), 0);
-                
-                // Faturamento de OS no dia (baseado na data de atualização do pagamento ou entrega)
-                const dayOs = osPaid.filter((o: any) => {
-                    const date = o.deliveredAt || o.updatedAt;
-                    return date && date.getUTCDate() === day;
-                }).reduce((acc: number, o: any) => acc + Number(o.paidAmount || 0), 0);
-
+                const daySales = Number(salesMap.get(day) ?? 0);
+                const dayOs = Number(osPaidMap.get(day) ?? 0);
                 return { day, realized: day <= currentDay ? daySales + dayOs : 0, expected: activeMainGoal ? Math.round(Number(activeMainGoal.target) / daysInMonth) : 0 };
             });
 
@@ -262,12 +266,24 @@ export class GoalService {
                     prisma.monthlySnapshot.findMany({ where: { storeId, OR: intervals.map(i => ({ month: i.month, year: i.year })) } }).catch(() => [])
                 ]);
             } catch (e) {
-                console.error('[GoalService.getDashboard] Erro ao buscar períodos:', e);
+                logger.error('[GoalService.getDashboard] Erro ao buscar períodos:', e);
             }
 
             const periodMap = new Map(periodsStatus.map((p: any) => [`${p.year}-${p.month}`, p.status]));
             const snapshotMap = new Map(snapshots.map((s: any) => [`${s.year}-${s.month}`, s]));
             const history12Months: MonthlyHistory[] = [];
+
+            // PERFORMANCE FIX: Batch load 12-month revenue data with single SQL query instead of N+1 queries
+            const performanceData = await prisma.$queryRaw<Array<{ month: Date; total: bigint }>>`
+                SELECT DATE_TRUNC('month', "createdAt") as month, SUM("netAmount") as total
+                FROM "Sale"
+                WHERE "storeId" = ${storeId}
+                  AND status = 'COMPLETED'
+                  AND "createdAt" >= ${new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), 1))}
+                  AND "createdAt" <= ${monthEnd}
+                GROUP BY DATE_TRUNC('month', "createdAt")
+            `.catch(() => []);
+            const performanceMap = new Map(performanceData.map((p: any) => [`${new Date(p.month).getUTCFullYear()}-${new Date(p.month).getUTCMonth() + 1}`, Number(p.total)]));
 
             for (const interval of intervals) {
                 const mKey = `${interval.year}-${interval.month}`;
@@ -283,17 +299,25 @@ export class GoalService {
                 } else {
                     const isCurrentMonth = interval.month === (now.getUTCMonth() + 1) && interval.year === now.getUTCFullYear();
                     if (isCurrentMonth || !isClosed) {
-                        // ✅ USA O NOVO MOTOR DE DATA (Realizado = Vendas + OS Pagas)
+                        // PERFORMANCE FIX: Use pre-loaded performance map instead of individual query per month
+                        revenue = Number(performanceMap.get(mKey) ?? 0) || 0;
+                        // Also batch load all goals for this store in the date range to avoid N+1
                         try {
-                            const data = await this.getRawPerformanceData(storeId, { 
-                                startDate: new Date(Date.UTC(interval.year, interval.month - 1, 1)), 
-                                endDate: new Date(Date.UTC(interval.year, interval.month, 0, 23, 59, 59, 999)) 
-                            });
-                            revenue = data.revenue;
-                            const oldGoal = await prisma.goal.findFirst({ where: { storeId, userId: null, type: 'REVENUE', startDate: { lte: new Date(Date.UTC(interval.year, interval.month, 0)) }, endDate: { gte: new Date(Date.UTC(interval.year, interval.month - 1, 1)) } }, orderBy: { createdAt: 'desc' } }).catch(() => null);
-                            target = oldGoal ? Number(oldGoal.target) : (data.revenue > 0 ? data.revenue * 1.05 : 10000);
+                            const goalsInRange = await prisma.goal.findMany({
+                                where: {
+                                    storeId,
+                                    userId: null,
+                                    type: 'REVENUE',
+                                    startDate: { lte: new Date(Date.UTC(interval.year, interval.month, 0)) },
+                                    endDate: { gte: new Date(Date.UTC(interval.year, interval.month - 1, 1)) }
+                                },
+                                orderBy: { createdAt: 'desc' },
+                                take: 1
+                            }).catch(() => []);
+                            const oldGoal = goalsInRange[0];
+                            target = oldGoal ? Number(oldGoal.target) : (revenue > 0 ? revenue * 1.05 : 10000);
                         } catch (e) {
-                            console.error('[GoalService.getDashboard] Erro ao buscar dados do mês:', interval.month, e);
+                            logger.error('[GoalService.getDashboard] Erro ao buscar dados do mês:', { month: interval.month, error: e });
                             revenue = 0;
                             target = 10000;
                         }
@@ -304,7 +328,7 @@ export class GoalService {
 
             return { monthInfo: { daysInMonth, currentDay, daysLeft: Math.max(0, daysInMonth - currentDay), monthName: monthNames[now.getUTCMonth()], year: now.getUTCFullYear() }, dailyEvolution, history12Months };
         } catch (error) {
-            console.error('[GoalService.getDashboard] Erro crítico:', error);
+            logger.error('[GoalService.getDashboard] Erro crítico:', error);
             // Return safe default to prevent 500
             const now = new Date();
             const daysInMonth = new Date(now.getUTCFullYear(), now.getUTCMonth() + 1, 0).getUTCDate();
@@ -344,24 +368,91 @@ export class GoalService {
             
             if (users.length === 0) return [];
 
-            const ranking = await Promise.all(users.map(async (user: any) => {
-                try {
-                    const data = await this.getRawPerformanceData(storeId, { userId: user.id, startDate: start, endDate: end });
-                    return { id: user.id, name: user.name, role: user.role, revenue: data.revenue, osCount: data.osCount, salesCount: data.salesCount };
-                } catch (e) {
-                    console.error(`[GoalService.coreGetRanking] Erro para usuário ${user.id}:`, e);
-                    return { id: user.id, name: user.name, role: user.role, revenue: 0, osCount: 0, salesCount: 0 };
-                }
-            }));
+            // PERFORMANCE FIX: Batch load ALL performance data for all users in ONE query
+            // Instead of N+1 queries (4 queries per user = 200 queries for 50 users)
+            const allUserIds = users.map((u: any) => u.id);
+
+            const [salesData, osRealizedData, osPipelineData, osDeliveredData] = await Promise.all([
+                // Sales revenue and count per user (alias sellerId as userId for consistent mapping)
+                prisma.$queryRaw<Array<{ userId: string; revenue: bigint; salesCount: bigint }>>`
+                    SELECT "sellerId" as "userId",
+                        COALESCE(SUM("netAmount"), 0) as revenue,
+                        COUNT(*) as "salesCount"
+                    FROM "Sale"
+                    WHERE "storeId" = ${storeId}
+                      AND status = 'COMPLETED'
+                      AND "sellerId" IN (${allUserIds})
+                      AND "createdAt" >= ${start} AND "createdAt" <= ${end}
+                    GROUP BY "sellerId"
+                `.catch(() => []),
+                // OS paid revenue and count per user (technician) - alias to userId for consistent mapping
+                prisma.$queryRaw<Array<{ userId: string; revenue: bigint; osCount: bigint }>>`
+                    SELECT "technicianId" as "userId",
+                        COALESCE(SUM("paidAmount"), 0) as revenue,
+                        COUNT(*) as "osCount"
+                    FROM "ServiceOrder"
+                    WHERE "storeId" = ${storeId}
+                      AND status = 'DELIVERED'
+                      AND "paidAmount" > 0
+                      AND "technicianId" IN (${allUserIds})
+                      AND ("deliveredAt" >= ${start} AND "deliveredAt" <= ${end}
+                           OR "updatedAt" >= ${start} AND "updatedAt" <= ${end})
+                    GROUP BY "technicianId"
+                `.catch(() => []),
+                // OS pipeline total per user (technician) - alias to userId
+                prisma.$queryRaw<Array<{ userId: string; pipeline: bigint }>>`
+                    SELECT "technicianId" as "userId",
+                        COALESCE(SUM("totalAmount"), 0) as pipeline
+                    FROM "ServiceOrder"
+                    WHERE "storeId" = ${storeId}
+                      AND status IN ('IN_REPAIR', 'WAITING_PICKUP', 'QUALITY_CHECK')
+                      AND "paidAmount" < 1
+                      AND "technicianId" IN (${allUserIds})
+                      AND "createdAt" >= ${start} AND "createdAt" <= ${end}
+                    GROUP BY "technicianId"
+                `.catch(() => []),
+                // OS delivered count per user (technician) - alias to userId
+                prisma.$queryRaw<Array<{ userId: string; deliveredCount: bigint }>>`
+                    SELECT "technicianId" as "userId",
+                        COUNT(*) as "deliveredCount"
+                    FROM "ServiceOrder"
+                    WHERE "storeId" = ${storeId}
+                      AND status = 'DELIVERED'
+                      AND "technicianId" IN (${allUserIds})
+                      AND "deliveredAt" >= ${start} AND "deliveredAt" <= ${end}
+                    GROUP BY "technicianId"
+                `.catch(() => [])
+            ]);
+
+            // Build lookup maps for O(1) access
+            const salesMap = new Map(salesData.map((s: any) => [s.userId, { revenue: Number(s.revenue), salesCount: Number(s.salesCount) }]));
+            const osRevenueMap = new Map(osRealizedData.map((o: any) => [o.userId, { revenue: Number(o.revenue), osCount: Number(o.osCount) }]));
+            const osPipelineMap = new Map(osPipelineData.map((p: any) => [p.userId, { pipeline: Number(p.pipeline) }]));
+            const osDeliveredMap = new Map(osDeliveredData.map((d: any) => [d.userId, { deliveredCount: Number(d.deliveredCount) }]));
+
+            // Map all data in memory - O(n) instead of O(n*4 queries)
+            const ranking = users.map((user: any) => {
+                const salesInfo = salesMap.get(user.id) as { revenue: number; salesCount: number } || { revenue: 0, salesCount: 0 };
+                const osInfo = osRevenueMap.get(user.id) as { revenue: number; osCount: number } || { revenue: 0, osCount: 0 };
+                const pipelineInfo = osPipelineMap.get(user.id) as { pipeline: number } || { pipeline: 0 };
+                const deliveredInfo = osDeliveredMap.get(user.id) as { deliveredCount: number } || { deliveredCount: 0 };
+
+                const revenue = salesInfo.revenue + osInfo.revenue;
+                const osCount = osInfo.osCount;
+                const salesCount = salesInfo.salesCount;
+
+                return { id: user.id, name: user.name, role: user.role, revenue, osCount, salesCount };
+            });
             
             const result = ranking.sort((a: any, b: any) => b.revenue - a.revenue);
             
             // Cache por 60 segundos (dados mudam poco durante o dia)
+            // Non-critical: cache failures don't affect user-facing results, only performance
             await cacheService.setCache(cacheKey, result, 60).catch(() => {});
             
             return result;
         } catch (error) {
-            console.error('[GoalService.coreGetRanking] Erro crítico:', error);
+            logger.error('[GoalService.coreGetRanking] Erro crítico:', error);
             return [];
         }
     }
@@ -408,7 +499,7 @@ export class GoalService {
             ]);
             return { currentMonth: current, previousMonth: previous, deltaRevenue: previous.revenue > 0 ? ((current.revenue - previous.revenue) / previous.revenue) * 100 : 0 };
         } catch (error) {
-            console.error('[GoalService.getStorePerformance] Erro:', error);
+            logger.error('[GoalService.getStorePerformance] Erro:', error);
             return { 
                 currentMonth: { revenue: 0, pipeline: 0, count: 0, profit: 0, salesCount: 0, osCount: 0, deliveredCount: 0 },
                 previousMonth: { revenue: 0, pipeline: 0, count: 0, profit: 0, salesCount: 0, osCount: 0, deliveredCount: 0 },
@@ -425,11 +516,15 @@ export class GoalService {
     }
 
     static async listWithProgress(storeId: string, userId?: string) {
+        // PERFORMANCE FIX: Use coreCalculateProgress to avoid re-fetching goal from DB
+        // Also benefits from list() take:100 limit
         const goals = await this.list(storeId, userId);
-        return await Promise.all(goals.map(async (goal: any) => ({ ...goal, progress: await this.calculateProgress(storeId, goal.id) })));
+        return await Promise.all(goals.map(async (goal: any) => ({ ...goal, progress: await this.coreCalculateProgress(storeId, goal) })));
     }
 
     static async coreListWithProgress(storeId: string, userId?: string) {
+        // PERFORMANCE FIX: Use coreCalculateProgress to avoid re-fetching goal from DB
+        // Also benefits from list() take:100 limit
         const goals = await this.list(storeId, userId);
         return await Promise.all(goals.map(async (goal: any) => ({ ...goal, progress: await this.coreCalculateProgress(storeId, goal) })));
     }

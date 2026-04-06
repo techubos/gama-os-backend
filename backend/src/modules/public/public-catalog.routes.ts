@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../../config/database.js';
+import { logger } from '../../config/logger.js';
 import QRCode from 'qrcode';
 
 const router = Router();
@@ -78,11 +79,12 @@ router.get('/', async (req, res) => {
             },
             count: mapped.length
         });
-    } catch (e: any) { 
-        res.status(500).json({ 
-            success: false, 
-            error: e.message || 'Erro ao buscar catálogo' 
-        }); 
+    } catch (e: any) {
+        logger.error('[PublicCatalog] Erro ao buscar catálogo', { error: e.message, storeId: req.query.storeId });
+        res.status(500).json({
+            success: false,
+            error: 'Erro ao buscar catálogo'
+        });
     }
 });
 

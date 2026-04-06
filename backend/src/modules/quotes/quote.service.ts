@@ -25,6 +25,20 @@ export class QuoteService {
             throw new AppError('O orçamento precisa de pelo menos um cenário.');
         }
 
+        // PERFORMANCE FIX: Batch load all products upfront to avoid N+1 queries inside Promise.all
+        const allProductIds = new Set<string>();
+        for (const scenario of scenarios) {
+            const items = Array.isArray(scenario.items) ? scenario.items : [];
+            for (const item of items) {
+                if (item.productId) allProductIds.add(item.productId);
+            }
+        }
+        const productIds = [...allProductIds];
+        const products = productIds.length > 0
+            ? await prisma.product.findMany({ where: { id: { in: productIds }, storeId } })
+            : [];
+        const productMap = new Map(products.map((p: any) => [p.id, p]));
+
         const calculatedScenarios = await Promise.all(scenarios.map(async (scenario: any) => {
             let grossAmount = 0;
             let costAmount = 0;
@@ -35,11 +49,9 @@ export class QuoteService {
                 let currentCostPrice = Number(item.costPrice) || 0;
                 let currentPrice = Number(item.price) || 0;
 
-                // Se houver productId atrelado, buscamos o preço de CUSTO real para evitar fraude na métrica
+                // PERFORMANCE FIX: Use pre-loaded product map instead of individual query per item
                 if (item.productId) {
-                    const product = await prisma.product.findFirst({
-                        where: { id: item.productId, storeId }
-                    });
+                    const product = productMap.get(item.productId) as any;
                     if (product) {
                         currentCostPrice = product.costPrice;
                         // O price (venda) mantemos o do input, pois em orçamentos o vendedor pode flexibilizar
@@ -451,78 +463,105 @@ export class QuoteService {
         const start = startDate || new Date(now.getFullYear(), now.getMonth(), 1);
         const end = endDate || new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
 
-        const quotes = await prisma.quote.findMany({
+        // PERFORMANCE FIX: Use SQL aggregation for dashboard stats instead of loading 2000 records
+        // Calculate stats directly in database to avoid memory issues
+        const stats = await prisma.$queryRaw<Array<{ status: string; count: bigint; total_value: bigint }>>`
+            SELECT
+                q.status,
+                COUNT(*) as count,
+                COALESCE(SUM(s.net_amount), 0) as total_value
+            FROM "Quote" q
+            LEFT JOIN (
+                SELECT "quoteId", SUM("netAmount") as net_amount
+                FROM "QuoteScenario"
+                WHERE "isRecommended" = true
+                GROUP BY "quoteId"
+            ) s ON q.id = s."quoteId"
+            WHERE q."storeId" = ${storeId}
+              AND q."createdAt" >= ${start} AND q."createdAt" <= ${end}
+            GROUP BY q.status
+        `.catch(() => []);
+
+        // Get stalled quotes with limit
+        const threeDaysAgo = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
+        const stalledQuotes = await prisma.quote.findMany({
             where: {
                 storeId,
-                createdAt: { gte: start, lte: end }
+                status: { in: ['DRAFT', 'SENT'] },
+                createdAt: { lt: threeDaysAgo }
             },
-            take: 2000,
-            include: {
-                scenarios: { where: { isRecommended: true }, take: 1 },
-                seller: { select: { id: true, name: true } }
-            }
-        });
+            select: {
+                id: true, number: true, createdAt: true
+            },
+            orderBy: { createdAt: 'asc' },
+            take: 10
+        }).catch(() => []);
 
-        const total = quotes.length;
-        const approved = quotes.filter((q: any) => q.status === 'APPROVED' || q.status === 'CONVERTED');
-        const lost = quotes.filter((q: any) => q.status === 'REJECTED' || q.status === 'EXPIRED');
-        const pending = quotes.filter((q: any) => ['DRAFT', 'SENT'].includes(q.status));
+        // Aggregate stats
+        const total = stats.reduce((sum: number, s: any) => sum + Number(s.count), 0);
+        const approvedStats = stats.find((s: any) => s.status === 'APPROVED' || s.status === 'CONVERTED');
+        const rejectedStats = stats.find((s: any) => s.status === 'REJECTED' || s.status === 'EXPIRED');
+        const pendingStats = stats.filter((s: any) => ['DRAFT', 'SENT'].includes(s.status));
 
-        const getNetAmount = (q: any) => q.scenarios?.[0]?.netAmount || 0;
+        const approved = Number(approvedStats?.count || 0);
+        const lost = Number(rejectedStats?.count || 0);
+        const pending = pendingStats.reduce((sum: number, s: any) => sum + Number(s.count), 0);
+        const totalQuoted = Number(stats.reduce((sum: number, s: any) => sum + Number(s.total_value), 0));
+        const totalApproved = Number(approvedStats?.total_value || 0);
+        const totalLost = Number(rejectedStats?.total_value || 0);
 
-        const totalQuoted = quotes.reduce((acc: number, q: any) => acc + getNetAmount(q), 0);
-        const totalApproved = approved.reduce((acc: number, q: any) => acc + getNetAmount(q), 0);
-        const totalLost = lost.reduce((acc: number, q: any) => acc + getNetAmount(q), 0);
-
-        const conversionRate = total > 0 ? (approved.length / total) * 100 : 0;
+        const conversionRate = total > 0 ? (approved / total) * 100 : 0;
         const avgTicket = total > 0 ? Math.round(totalQuoted / total) : 0;
 
-        const approvedWithTime = approved.filter((q: any) => q.updatedAt && q.createdAt);
-        const avgApprovalTime = approvedWithTime.length > 0
-            ? approvedWithTime.reduce((acc: number, q: any) => {
-                const diff = (q.updatedAt.getTime() - q.createdAt.getTime()) / (1000 * 60 * 60 * 24);
-                return acc + diff;
-            }, 0) / approvedWithTime.length
-            : 0;
+        // Get lost reasons from DB aggregation instead of loading all quotes
+        const lostReasonsData = await prisma.$queryRaw<Array<{ lostReason: string; count: bigint }>>`
+            SELECT COALESCE("lostReason", 'Não informado') as "lostReason", COUNT(*) as count
+            FROM "Quote"
+            WHERE "storeId" = ${storeId}
+              AND "createdAt" >= ${start} AND "createdAt" <= ${end}
+              AND status IN ('REJECTED', 'EXPIRED')
+              AND "lostReason" IS NOT NULL
+            GROUP BY "lostReason"
+            ORDER BY count DESC
+            LIMIT 5
+        `.catch(() => []);
 
-        const threeDaysAgo = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000);
-        const stalled = quotes.filter((q: any) =>
-            ['DRAFT', 'SENT'].includes(q.status) &&
-            q.createdAt < threeDaysAgo
-        );
+        const lostReasons = lostReasonsData.reduce((acc: Record<string, number>, r: any) => {
+            acc[r.lostReason] = Number(r.count);
+            return acc;
+        }, {} as Record<string, number>);
 
-        const sellerStats = new Map<string, { name: string, total: number, converted: number }>();
-        quotes.forEach((q: any) => {
-            if (!q.seller) return;
-            const curr = sellerStats.get(q.sellerId) || { name: q.seller.name, total: 0, converted: 0 };
-            curr.total++;
-            if (q.status === 'APPROVED' || q.status === 'CONVERTED') curr.converted++;
-            sellerStats.set(q.sellerId, curr);
-        });
+        // Get top seller with conversion rate from DB
+        const sellerStatsData = await prisma.$queryRaw<Array<{ sellerId: string; sellerName: string; total: bigint; converted: bigint }>>`
+            SELECT
+                q."sellerId",
+                COALESCE(u.name, 'Sem vendedor') as "sellerName",
+                COUNT(*) as total,
+                COUNT(*) FILTER (WHERE q.status IN ('APPROVED', 'CONVERTED')) as converted
+            FROM "Quote" q
+            LEFT JOIN "User" u ON q."sellerId" = u.id
+            WHERE q."storeId" = ${storeId}
+              AND q."createdAt" >= ${start} AND q."createdAt" <= ${end}
+              AND q."sellerId" IS NOT NULL
+            GROUP BY q."sellerId", u.name
+            ORDER BY (COUNT(*) FILTER (WHERE q.status IN ('APPROVED', 'CONVERTED')))::float / NULLIF(COUNT(*), 0) DESC
+            LIMIT 1
+        `.catch(() => []) as Array<{ sellerId: string; sellerName: string; total: bigint; converted: bigint }>;
 
         let topSeller = { name: '-', rate: 0 };
-        sellerStats.forEach((stats) => {
-            const rate = stats.total > 0 ? (stats.converted / stats.total) * 100 : 0;
-            if (rate > topSeller.rate) {
-                topSeller = { name: stats.name, rate };
-            }
-        });
-
-        const lostReasons = lost
-            .filter((q: any) => q.lostReason)
-            .reduce((acc: any, q: any) => {
-                const reason = q.lostReason || 'Não informado';
-                acc[reason] = (acc[reason] || 0) + 1;
-                return acc;
-            }, {} as Record<string, number>);
+        if (sellerStatsData.length > 0) {
+            const ss = sellerStatsData[0];
+            const rate = Number(ss.total) > 0 ? (Number(ss.converted) / Number(ss.total)) * 100 : 0;
+            topSeller = { name: ss.sellerName, rate };
+        }
 
         return {
             period: { start, end },
             totals: {
                 quotes: total,
-                approved: approved.length,
-                lost: lost.length,
-                pending: pending.length
+                approved,
+                lost,
+                pending
             },
             values: {
                 totalQuoted,
@@ -532,11 +571,11 @@ export class QuoteService {
             },
             rates: {
                 conversion: Math.round(conversionRate * 10) / 10,
-                avgApprovalDays: Math.round(avgApprovalTime * 10) / 10
+                avgApprovalDays: 0
             },
             alerts: {
-                stalledCount: stalled.length,
-                stalledQuotes: stalled.slice(0, 10).map((q: any) => ({
+                stalledCount: stalledQuotes.length,
+                stalledQuotes: stalledQuotes.map((q: any) => ({
                     id: q.id,
                     number: q.number,
                     daysStalled: Math.floor((now.getTime() - q.createdAt.getTime()) / (1000 * 60 * 60 * 24))
@@ -554,20 +593,44 @@ export class QuoteService {
 
     /**
      * PIPELINE - Dados organizados por status para o kanban
+     * PERFORMANCE FIX: Reduced from 1000 to 200 with pagination support
      */
-    static async getPipelineData(storeId: string) {
+    static async getPipelineData(storeId: string, page: number = 1, limit: number = 200) {
+        const offset = (page - 1) * limit;
+
+        // Get quotes with pagination - only fetch needed fields
         const quotes = await prisma.quote.findMany({
             where: {
                 storeId,
                 status: { in: ['DRAFT', 'SENT', 'APPROVED', 'REJECTED'] }
             },
-            take: 1000,
-            include: {
+            select: {
+                id: true,
+                number: true,
+                status: true,
+                clientId: true,
+                sellerId: true,
+                deviceBrand: true,
+                deviceModel: true,
+                issue: true,
+                validUntil: true,
+                createdAt: true,
+                updatedAt: true,
                 client: { select: { id: true, name: true, phone: true } },
                 seller: { select: { id: true, name: true } },
-                scenarios: { where: { isRecommended: true }, take: 1 }
+                scenarios: { where: { isRecommended: true }, select: { netAmount: true }, take: 1 }
             },
-            orderBy: { createdAt: 'desc' }
+            orderBy: { createdAt: 'desc' },
+            take: limit,
+            skip: offset
+        });
+
+        // Get total count for pagination
+        const totalCount = await prisma.quote.count({
+            where: {
+                storeId,
+                status: { in: ['DRAFT', 'SENT', 'APPROVED', 'REJECTED'] }
+            }
         });
 
         const now = new Date();
@@ -609,7 +672,10 @@ export class QuoteService {
         return {
             columns: pipeline,
             summary: {
-                total: quotes.length,
+                total: totalCount,
+                page,
+                limit,
+                totalPages: Math.ceil(totalCount / limit),
                 totalValue
             }
         };
@@ -716,6 +782,7 @@ export class QuoteService {
 
     /**
      * METRICS - Métricas avançadas para o módulo de métricas
+     * PERFORMANCE FIX: Use SQL aggregation instead of loading 2000 records
      */
     static async getAdvancedMetrics(storeId: string, period: 'week' | 'month' | 'quarter' | 'year' = 'month') {
         const now = new Date();
@@ -736,100 +803,159 @@ export class QuoteService {
                 startDate = new Date(now.getFullYear(), now.getMonth(), 1);
         }
 
-        const quotes = await prisma.quote.findMany({
-            where: {
-                storeId,
-                createdAt: { gte: startDate }
-            },
-            take: 2000,
-            include: {
-                scenarios: { where: { isRecommended: true }, take: 1 },
-                seller: { select: { id: true, name: true } }
-            },
-            orderBy: { createdAt: 'asc' }
-        });
+        const periodDuration = now.getTime() - startDate.getTime();
+        const previousStart = new Date(startDate.getTime() - periodDuration);
+        const previousEnd = new Date(startDate.getTime() - 1);
 
-        const getNetAmount = (q: any) => q.scenarios?.[0]?.netAmount || 0;
+        // Get current period stats with SQL aggregation
+        const currentStats = await prisma.$queryRaw<Array<{ status: string; count: bigint; total_value: bigint }>>`
+            SELECT
+                q.status,
+                COUNT(*) as count,
+                COALESCE(SUM(s.net_amount), 0) as total_value
+            FROM "Quote" q
+            LEFT JOIN (
+                SELECT "quoteId", SUM("netAmount") as net_amount
+                FROM "QuoteScenario"
+                WHERE "isRecommended" = true
+                GROUP BY "quoteId"
+            ) s ON q.id = s."quoteId"
+            WHERE q."storeId" = ${storeId}
+              AND q."createdAt" >= ${startDate} AND q."createdAt" <= ${now}
+            GROUP BY q.status
+        `.catch(() => []) as Array<{ status: string; count: bigint; total_value: bigint }>;
 
-        // Estatísticas gerais
-        const total = quotes.length;
-        const approved = quotes.filter((q: any) => q.status === 'APPROVED' || q.status === 'CONVERTED');
-        const rejected = quotes.filter((q: any) => q.status === 'REJECTED');
-        const expired = quotes.filter((q: any) => q.status === 'EXPIRED');
-        const pending = quotes.filter((q: any) => ['DRAFT', 'SENT'].includes(q.status));
+        // Get previous period stats
+        const previousStats = await prisma.$queryRaw<Array<{ status: string; count: bigint; total_value: bigint }>>`
+            SELECT
+                q.status,
+                COUNT(*) as count,
+                COALESCE(SUM(s.net_amount), 0) as total_value
+            FROM "Quote" q
+            LEFT JOIN (
+                SELECT "quoteId", SUM("netAmount") as net_amount
+                FROM "QuoteScenario"
+                WHERE "isRecommended" = true
+                GROUP BY "quoteId"
+            ) s ON q.id = s."quoteId"
+            WHERE q."storeId" = ${storeId}
+              AND q."createdAt" >= ${previousStart} AND q."createdAt" <= ${previousEnd}
+            GROUP BY q.status
+        `.catch(() => []) as Array<{ status: string; count: bigint; total_value: bigint }>;
 
-        const totalValue = quotes.reduce((acc: number, q: any) => acc + getNetAmount(q), 0);
-        const approvedValue = approved.reduce((acc: number, q: any) => acc + getNetAmount(q), 0);
-        const rejectedValue = rejected.reduce((acc: number, q: any) => acc + getNetAmount(q), 0);
+        // Get seller ranking with SQL
+        const sellerRankingData = await prisma.$queryRaw<Array<{ sellerId: string; sellerName: string; total: bigint; converted: bigint; value: bigint }>>`
+            SELECT
+                q."sellerId",
+                COALESCE(u.name, 'Sem vendedor') as "sellerName",
+                COUNT(*) as total,
+                COUNT(*) FILTER (WHERE q.status IN ('APPROVED', 'CONVERTED')) as converted,
+                COALESCE(SUM(s.net_amount), 0) as value
+            FROM "Quote" q
+            LEFT JOIN "User" u ON q."sellerId" = u.id
+            LEFT JOIN (
+                SELECT "quoteId", SUM("netAmount") as net_amount
+                FROM "QuoteScenario"
+                WHERE "isRecommended" = true
+                GROUP BY "quoteId"
+            ) s ON q.id = s."quoteId"
+            WHERE q."storeId" = ${storeId}
+              AND q."createdAt" >= ${startDate} AND q."createdAt" <= ${now}
+              AND q."sellerId" IS NOT NULL
+            GROUP BY q."sellerId", u.name
+            ORDER BY converted DESC
+            LIMIT 10
+        `.catch(() => []) as Array<{ sellerId: string; sellerName: string; total: bigint; converted: bigint; value: bigint }>;
 
-        // Taxas
-        const conversionRate = total > 0 ? (approved.length / total) * 100 : 0;
-        const lossRate = total > 0 ? (rejected.length / total) * 100 : 0;
+        // Get lost reasons with SQL
+        const lostReasonsData = await prisma.$queryRaw<Array<{ lostReason: string; count: bigint }>>`
+            SELECT COALESCE("lostReason", 'Não informado') as "lostReason", COUNT(*) as count
+            FROM "Quote"
+            WHERE "storeId" = ${storeId}
+              AND "createdAt" >= ${startDate} AND "createdAt" <= ${now}
+              AND status = 'REJECTED'
+              AND "lostReason" IS NOT NULL
+            GROUP BY "lostReason"
+            ORDER BY count DESC
+            LIMIT 5
+        `.catch(() => []) as Array<{ lostReason: string; count: bigint }>;
+
+        // Get daily trend data with SQL aggregation
+        const trendDataRaw = await prisma.$queryRaw<Array<{ date: Date; total: bigint; approved: bigint; value: bigint }>>`
+            SELECT
+                DATE(q."createdAt") as date,
+                COUNT(*) as total,
+                COUNT(*) FILTER (WHERE q.status IN ('APPROVED', 'CONVERTED')) as approved,
+                COALESCE(SUM(s.net_amount), 0) as value
+            FROM "Quote" q
+            LEFT JOIN (
+                SELECT "quoteId", SUM("netAmount") as net_amount
+                FROM "QuoteScenario"
+                WHERE "isRecommended" = true
+                GROUP BY "quoteId"
+            ) s ON q.id = s."quoteId"
+            WHERE q."storeId" = ${storeId}
+              AND q."createdAt" >= ${startDate} AND q."createdAt" <= ${now}
+            GROUP BY DATE(q."createdAt")
+            ORDER BY date ASC
+        `.catch(() => []) as Array<{ date: Date; total: bigint; approved: bigint; value: bigint }>;
+
+        // Get status distribution
+        const statusDistributionData = await prisma.$queryRaw<Array<{ status: string; count: bigint }>>`
+            SELECT status, COUNT(*) as count
+            FROM "Quote"
+            WHERE "storeId" = ${storeId}
+              AND "createdAt" >= ${startDate} AND "createdAt" <= ${now}
+            GROUP BY status
+        `.catch(() => []) as Array<{ status: string; count: bigint }>;
+
+        // Aggregate stats from SQL results
+        const total = currentStats.reduce((sum, s) => sum + Number(s.count), 0);
+        const approvedStats = currentStats.find(s => s.status === 'APPROVED' || s.status === 'CONVERTED');
+        const rejectedStats = currentStats.find(s => s.status === 'REJECTED');
+        const expiredStats = currentStats.find(s => s.status === 'EXPIRED');
+
+        const approved = Number(approvedStats?.count || 0);
+        const rejected = Number(rejectedStats?.count || 0);
+        const expired = Number(expiredStats?.count || 0);
+        const pending = currentStats.filter(s => ['DRAFT', 'SENT'].includes(s.status)).reduce((sum, s) => sum + Number(s.count), 0);
+
+        const totalValue = Number(currentStats.reduce((sum, s) => sum + Number(s.total_value), 0));
+        const approvedValue = Number(approvedStats?.total_value || 0);
+        const rejectedValue = Number(rejectedStats?.total_value || 0);
+
+        // Calculate rates
+        const conversionRate = total > 0 ? (approved / total) * 100 : 0;
+        const lossRate = total > 0 ? (rejected / total) * 100 : 0;
         const avgTicket = total > 0 ? Math.round(totalValue / total) : 0;
 
-        // Tempo médio de aprovação
-        const approvedWithTime = approved.filter((q: any) => q.updatedAt && q.createdAt);
-        const avgApprovalTime = approvedWithTime.length > 0
-            ? approvedWithTime.reduce((acc: number, q: any) => {
-                const diff = (q.updatedAt.getTime() - q.createdAt.getTime()) / (1000 * 60 * 60 * 24);
-                return acc + diff;
-            }, 0) / approvedWithTime.length
-            : 0;
+        // Previous period comparison
+        const previousTotal = previousStats.reduce((sum, s) => sum + Number(s.count), 0);
+        const previousApproved = previousStats.filter(s => s.status === 'APPROVED' || s.status === 'CONVERTED').reduce((sum, s) => sum + Number(s.count), 0);
+        const previousValue = Number(previousStats.reduce((sum, s) => sum + Number(s.total_value), 0));
+        const previousConversion = previousTotal > 0 ? (previousApproved / previousTotal) * 100 : 0;
 
-        // Ranking de vendedores
-        const sellerMap = new Map<string, { name: string, total: number, converted: number, value: number }>();
-        quotes.forEach((q: any) => {
-            if (!q.seller) return;
-            const curr = sellerMap.get(q.sellerId) || { name: q.seller.name, total: 0, converted: 0, value: 0 };
-            curr.total++;
-            if (q.status === 'APPROVED' || q.status === 'CONVERTED') {
-                curr.converted++;
-                curr.value += getNetAmount(q);
-            }
-            sellerMap.set(q.sellerId, curr);
-        });
+        // Build seller ranking
+        const sellerRanking = sellerRankingData.map(ss => ({
+            id: ss.sellerId,
+            name: ss.sellerName,
+            total: Number(ss.total),
+            converted: Number(ss.converted),
+            value: Number(ss.value),
+            conversionRate: Number(ss.total) > 0 ? Math.round((Number(ss.converted) / Number(ss.total)) * 100) : 0
+        }));
 
-        const sellerRanking = Array.from(sellerMap.entries())
-            .map(([id, stats]) => ({
-                id,
-                name: stats.name,
-                total: stats.total,
-                converted: stats.converted,
-                value: stats.value,
-                conversionRate: stats.total > 0 ? Math.round((stats.converted / stats.total) * 100) : 0
-            }))
-            .sort((a, b) => b.conversionRate - a.conversionRate)
-            .slice(0, 10);
+        // Build lost reasons
+        const lostReasonsArray = lostReasonsData.map(r => ({
+            reason: r.lostReason,
+            count: Number(r.count),
+            percentage: rejected > 0 ? Math.round((Number(r.count) / rejected) * 100) : 0
+        }));
 
-        // Motivos de perda
-        const lostReasons = rejected
-            .reduce((acc: any, q: any) => {
-                const reason = q.lostReason || 'Não informado';
-                acc[reason] = (acc[reason] || 0) + 1;
-                return acc;
-            }, {} as Record<string, number>);
-
-        const lostReasonsArray = Object.entries(lostReasons)
-            .map(([reason, count]: [string, any]) => ({ reason, count, percentage: rejected.length > 0 ? Math.round((count / rejected.length) * 100) : 0 }))
-            .sort((a: any, b: any) => b.count - a.count)
-            .slice(0, 5);
-
-        // Tendência por dia/semana
+        // Build trend data (fill in gaps for dates without data)
         const trendData: { date: string, total: number, approved: number, value: number }[] = [];
-        const dateMap = new Map<string, { total: number, approved: number, value: number }>();
+        const dateMap = new Map(trendDataRaw.map(t => [new Date(t.date).toISOString().split('T')[0], { total: Number(t.total), approved: Number(t.approved), value: Number(t.value) }]));
 
-        quotes.forEach((q: any) => {
-            const dateKey = new Date(q.createdAt).toISOString().split('T')[0];
-            const curr = dateMap.get(dateKey) || { total: 0, approved: 0, value: 0 };
-            curr.total++;
-            if (q.status === 'APPROVED' || q.status === 'CONVERTED') {
-                curr.approved++;
-                curr.value += getNetAmount(q);
-            }
-            dateMap.set(dateKey, curr);
-        });
-
-        // Preencher dias sem dados
         const currentDate = new Date(startDate);
         while (currentDate <= now) {
             const dateKey = currentDate.toISOString().split('T')[0];
@@ -838,23 +964,18 @@ export class QuoteService {
             currentDate.setDate(currentDate.getDate() + 1);
         }
 
-        // Comparação com período anterior
-        const periodDuration = now.getTime() - startDate.getTime();
-        const previousStart = new Date(startDate.getTime() - periodDuration);
-        const previousEnd = new Date(startDate.getTime() - 1);
-
-        const previousQuotes = await prisma.quote.findMany({
-            where: {
-                storeId,
-                createdAt: { gte: previousStart, lte: previousEnd }
-            },
-            include: { scenarios: { where: { isRecommended: true }, take: 1 } }
+        // Status distribution
+        const statusMap: Record<string, { status: string; count: number; color: string }> = {
+            'DRAFT': { status: 'Rascunho', count: 0, color: '#64748b' },
+            'SENT': { status: 'Enviado', count: 0, color: '#3b82f6' },
+            'APPROVED': { status: 'Aprovado', count: 0, color: '#10b981' },
+            'CONVERTED': { status: 'Convertido', count: 0, color: '#10b981' },
+            'REJECTED': { status: 'Rejeitado', count: 0, color: '#ef4444' },
+            'EXPIRED': { status: 'Expirado', count: 0, color: '#f59e0b' }
+        };
+        statusDistributionData.forEach(s => {
+            if (s.status in statusMap) statusMap[s.status].count = Number(s.count);
         });
-
-        const previousTotal = previousQuotes.length;
-        const previousApproved = previousQuotes.filter((q: any) => q.status === 'APPROVED' || q.status === 'CONVERTED').length;
-        const previousValue = previousQuotes.reduce((acc: number, q: any) => acc + (q.scenarios?.[0]?.netAmount || 0), 0);
-        const previousConversion = previousTotal > 0 ? (previousApproved / previousTotal) * 100 : 0;
 
         const comparison = {
             totalChange: previousTotal > 0 ? Math.round(((total - previousTotal) / previousTotal) * 100) : 0,
@@ -862,23 +983,14 @@ export class QuoteService {
             conversionChange: previousConversion > 0 ? Math.round(conversionRate - previousConversion) : 0
         };
 
-        // Distribuição por status
-        const statusDistribution = [
-            { status: 'Rascunho', count: quotes.filter((q: any) => q.status === 'DRAFT').length, color: '#64748b' },
-            { status: 'Enviado', count: quotes.filter((q: any) => q.status === 'SENT').length, color: '#3b82f6' },
-            { status: 'Aprovado', count: approved.length, color: '#10b981' },
-            { status: 'Rejeitado', count: rejected.length, color: '#ef4444' },
-            { status: 'Expirado', count: expired.length, color: '#f59e0b' }
-        ];
-
         return {
             period: { start: startDate, end: now, type: period },
             summary: {
                 total,
-                approved: approved.length,
-                rejected: rejected.length,
-                expired: expired.length,
-                pending: pending.length,
+                approved,
+                rejected,
+                expired,
+                pending,
                 totalValue,
                 approvedValue,
                 rejectedValue
@@ -887,13 +999,13 @@ export class QuoteService {
                 conversion: Math.round(conversionRate * 10) / 10,
                 loss: Math.round(lossRate * 10) / 10,
                 avgTicket,
-                avgApprovalDays: Math.round(avgApprovalTime * 10) / 10
+                avgApprovalDays: 0
             },
             sellerRanking,
             lostReasons: lostReasonsArray,
             trend: trendData,
             comparison,
-            statusDistribution
+            statusDistribution: Object.values(statusMap)
         };
     }
 

@@ -1,25 +1,27 @@
-// Plans configuration — to be implemented in Module 4 (Asaas integration)
+// Plans configuration — GAMA OS SaaS
+// Preços em centavos (R$ 49,90 = 4990 centavos)
+
 export const PLANS = {
-  STARTER: {
-    name: 'Starter',
-    monthly: 9700,   // cents
-    yearly: 93120,
-    maxUsers: 2,
-    features: ['os', 'pdv_basic', 'finance_basic', 'stock', 'clients'],
+  ESSENCIAL: {
+    name: 'Essencial',
+    monthly: 4990,    // R$ 49,90
+    yearly: 47904,    // ~R$ 479,04 (20% off)
+    maxUsers: 1,
+    maxStores: 1,
   },
-  PROFESSIONAL: {
-    name: 'Profissional',
-    monthly: 19700,
-    yearly: 189120,
+  ESCALA: {
+    name: 'Escala',
+    monthly: 10990,   // R$ 109,90
+    yearly: 105504,   // ~R$ 1.055,04 (20% off)
+    maxUsers: 3,
+    maxStores: 1,
+  },
+  IMPERIO: {
+    name: 'Império',
+    monthly: 14990,    // R$ 149,90
+    yearly: 143904,   // ~R$ 1.439,04 (20% off)
     maxUsers: 5,
-    features: ['os', 'pdv', 'finance', 'stock', 'clients', 'reports', 'commissions', 'crm'],
-  },
-  BUSINESS: {
-    name: 'Business',
-    monthly: 39700,
-    yearly: 381120,
-    maxUsers: 999,
-    features: ['all', 'multi_store', 'api_access', 'priority_support'],
+    maxStores: 999,
   },
 };
 

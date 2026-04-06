@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { AppError } from '../utils/errors.js';
+import { logger } from '../config/logger.js';
 
 /**
  * Async handler wrapper for Express routes
@@ -34,7 +35,7 @@ export function asyncControllerWrapper(controllerMethod: (req: Request, res: Res
                 return next(error);
             }
             // For other errors, create a generic 500
-            console.error('[asyncControllerWrapper] Erro não tratado:', error);
+            logger.error('[asyncControllerWrapper] Erro não tratado:', error);
             res.status(500).json({ 
                 success: false, 
                 error: 'Erro interno do servidor' 

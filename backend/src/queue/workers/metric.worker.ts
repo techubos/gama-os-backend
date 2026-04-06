@@ -6,6 +6,7 @@ import { prisma } from '../../config/database.js';
 import { StoreDailyMetricService } from '../../services/store-daily-metric.service.js';
 import { DashboardSnapshotService } from '../../services/dashboard-snapshot.service.js';
 import { SystemEvents } from '../../events/event-bus.js';
+import { logger } from '../../config/logger.js';
 
 const connection = new Redis(env.REDIS_URL, {
     maxRetriesPerRequest: null,
@@ -45,8 +46,8 @@ export const metricWorker = new Worker('system-jobs', async (job) => {
 }, { connection: connection as any });
 
 metricWorker.on('completed', job => {
-    console.log(`[MetricWorker] Job concluído com sucesso: ${job.id} (${job.name})`);
+    logger.info(`[MetricWorker] Job concluído com sucesso: ${job.id} (${job.name})`);
 });
 metricWorker.on('failed', (job, err) => {
-    console.error(`[MetricWorker] Falha no Job ${job?.id} (${job?.name}):`, err.message);
+    logger.error(`[MetricWorker] Falha no Job ${job?.id} (${job?.name}):`, { error: err.message, jobId: job?.id, jobName: job?.name });
 });

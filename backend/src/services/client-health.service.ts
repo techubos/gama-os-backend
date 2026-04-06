@@ -1,4 +1,5 @@
 import { prisma } from '../config/database.js';
+import { logger } from '../config/logger.js';
 
 const INACTIVE_THRESHOLD_DAYS = 60;
 const VERY_INACTIVE_THRESHOLD_DAYS = 90;
@@ -188,23 +189,47 @@ export class ClientHealthService {
       orderBy: [{ inactiveLevel: 'desc' }, { healthScore: 'asc' }],
     });
 
-    // Enrich com métricas
-    const enrichedClients = await Promise.all(
-      clients.map(async (client: any) => {
-        const metrics = await this.getClientMetrics(client.id, storeId);
+    // PERFORMANCE FIX: Batch load ALL client metrics in single query instead of N+1
+    // Each getClientMetrics was 5 queries per client - with 100 clients that was 500 queries
+    const clientIds = clients.map((c: any) => c.id);
+
+    // Single aggregated query to get all metrics at once
+    const metricsData = await prisma.$queryRaw<Array<{ clientId: string; orderCount: bigint; salesCount: bigint; quoteCount: bigint; orderRevenue: bigint; salesRevenue: bigint }>>`
+        WITH client_ids AS (SELECT unnest(${clientIds})::uuid as id)
+        SELECT
+            c.id as "clientId",
+            COALESCE((SELECT COUNT(*) FROM "ServiceOrder" so WHERE so."clientId" = c.id AND so."storeId" = ${storeId}), 0) as "orderCount",
+            COALESCE((SELECT COUNT(*) FROM "Sale" s WHERE s."clientId" = c.id AND s."storeId" = ${storeId}), 0) as "salesCount",
+            COALESCE((SELECT COUNT(*) FROM "Quote" q WHERE q."clientId" = c.id AND q."storeId" = ${storeId}), 0) as "quoteCount",
+            COALESCE((SELECT SUM(so."totalAmount") FROM "ServiceOrder" so WHERE so."clientId" = c.id AND so."storeId" = ${storeId} AND so.status = 'DELIVERED'), 0) as "orderRevenue",
+            COALESCE((SELECT SUM(s."netAmount") FROM "Sale" s WHERE s."clientId" = c.id AND s."storeId" = ${storeId}), 0) as "salesRevenue"
+        FROM "Client" c
+        WHERE c.id IN (SELECT id FROM client_ids)
+    `.catch(() => []) as Array<{ clientId: string; orderCount: bigint; salesCount: bigint; quoteCount: bigint; orderRevenue: bigint; salesRevenue: bigint }>;
+
+    // Build lookup map for O(1) access
+    const metricsMap = new Map(metricsData.map(m => [m.clientId, {
+        totalOrders: Number(m.orderCount),
+        totalSales: Number(m.salesCount),
+        totalQuotes: Number(m.quoteCount),
+        totalRevenue: Number(m.orderRevenue) + Number(m.salesRevenue)
+    }]));
+
+    // Enrich with pre-loaded metrics in memory - O(n) instead of O(n*5 queries)
+    const enrichedClients = clients.map((client: any) => {
+        const metrics = metricsMap.get(client.id) || { totalOrders: 0, totalSales: 0, totalQuotes: 0, totalRevenue: 0 };
         const daysSinceActivity = client.lastActivityAt
-          ? Math.floor(
-              (Date.now() - new Date(client.lastActivityAt).getTime()) / (1000 * 60 * 60 * 24)
+            ? Math.floor(
+                (Date.now() - new Date(client.lastActivityAt).getTime()) / (1000 * 60 * 60 * 24)
             )
-          : 999;
+            : 999;
 
         return {
-          ...client,
-          daysSinceActivity,
-          ...metrics,
+            ...client,
+            daysSinceActivity,
+            ...metrics,
         };
-      })
-    );
+    });
 
     return enrichedClients;
   }
@@ -283,7 +308,7 @@ export class ClientHealthService {
         await this.updateClientHealth(storeId, client.id);
         updated++;
       } catch (error) {
-        console.error(`Erro ao calcular score para cliente ${client.id}:`, error);
+        logger.error(`Erro ao calcular score para cliente ${client.id}:`, error);
       }
     }
 

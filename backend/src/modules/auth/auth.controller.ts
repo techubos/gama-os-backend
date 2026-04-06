@@ -8,11 +8,14 @@ import { env } from '../../config/env.js';
 import { prisma } from '../../config/database.js';
 
 const getCookieSameSite = (): 'strict' | 'lax' | 'none' => {
-    // 'lax' is a good balance between security and UX
-    return 'lax';
+    // 'strict' provides better security - cookie only sent on same-site requests
+    // Note: 'lax' was used before for UX, changed to 'strict' for better security
+    return 'strict';
 };
 
 const getCookieSecureFlag = (): boolean => {
+    // FORCE_SECURE_COOKIES env var overrides for production deployments behind load balancers
+    if (process.env.FORCE_SECURE_COOKIES === 'true') return true;
     // Em desenvolvimento (localhost HTTP), Secure=false é necessário para os cookies funcionarem
     // Em produção com HTTPS, usar Secure=true
     return env.NODE_ENV === 'production';

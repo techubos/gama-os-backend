@@ -1,6 +1,7 @@
 import { Worker } from "bullmq";
 import { redisConnection } from "../lib/queue";
 import { ExpirationEngine } from "../modules/warranty_engine/engines/expiration.engine";
+import { logger } from "../config/logger.js";
 
 /**
  * Worker para processamento de expiração de garantias
@@ -8,16 +9,16 @@ import { ExpirationEngine } from "../modules/warranty_engine/engines/expiration.
 const worker = new Worker(
     "warranty-expiration",
     async (job) => {
-        console.log(`[WORKER] Iniciando job ${job.id}: ${job.name}`);
+        logger.info(`[WORKER] Iniciando job ${job.id}: ${job.name}`);
 
         try {
             // Processa expirações para todas as lojas (storeId = undefined)
             const count = await ExpirationEngine.processExpirations();
 
-            console.log(`[WORKER] Job ${job.id} concluído. Garantias expiradas: ${count}`);
+            logger.info(`[WORKER] Job ${job.id} concluído. Garantias expiradas: ${count}`);
             return { processed: count };
         } catch (error) {
-            console.error(`[WORKER] Erro no job ${job.id}:`, error);
+            logger.error(`[WORKER] Erro no job ${job.id}:`, error);
             throw error;
         }
     },
@@ -28,9 +29,9 @@ const worker = new Worker(
 );
 
 worker.on('failed', (job, err) => {
-    console.error(`[WORKER] Job ${job?.id} falhou: ${err.message}`);
+    logger.error(`[WORKER] Job ${job?.id} falhou: ${err.message}`);
 });
 
-console.log('[WORKER] Worker de expiração de garantias inicializado.');
+logger.info('[WORKER] Worker de expiração de garantias inicializado.');
 
 export default worker;

@@ -34,8 +34,10 @@ router.post(
 
 // POST /auth/logout — NÃO exige authenticate
 // Permite logout mesmo com token expirado (limpa cookies server-side)
+// MID-8: Rate limiting para prevenir abuse
 router.post(
     '/logout',
+    authLimiter,
     AuthController.logout
 );
 

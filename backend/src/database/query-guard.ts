@@ -2,6 +2,7 @@ import { logger } from '../config/logger.js';
 import { AppError } from '../utils/errors.js';
 import { slowQueriesTotal } from '../monitoring/metrics.js';
 import { metricsService } from '../system/metrics.service.js';
+import { SLOW_QUERY_THRESHOLD_GUARD_MS } from '../constants.js';
 
 // Lista de modelos que DEVEM ter isolamento por storeId
 const MULTI_TENANT_MODELS = [
@@ -70,7 +71,7 @@ export const queryGuardExtension = {
                 const result = await query(args);
                 const duration = Date.now() - start;
 
-                if (duration > 200) {
+                if (duration > SLOW_QUERY_THRESHOLD_GUARD_MS) {
                     // Incrementar métrica Prometheus
                     slowQueriesTotal.inc({ model, action: operation });
                     metricsService.recordSlowQuery(model, operation, duration);

@@ -7,6 +7,7 @@ import { CreateTrialInput } from './trial.schemas.js';
 import { AppError } from '../../utils/errors.js';
 import { logger } from '../../config/logger.js';
 import { TRIAL_DAYS } from '../../config/plans.js';
+import { PlanType } from '../subscription/enums/plan-type.enum.js';
 
 // ============================================================
 // CONSTANTS
@@ -71,7 +72,8 @@ export class TrialService {
     `;
 
     if (existingUsers.length > 0) {
-      throw new AppError('Já existe conta com este e-mail', 409, 'EMAIL_EXISTS');
+      // Generic error message to prevent email enumeration
+      throw new AppError('Erro ao processar cadastro', 409, 'REGISTRATION_ERROR');
     }
 
     // 2. Gerar token de confirmação
@@ -93,7 +95,7 @@ export class TrialService {
         data: {
           name: storeName,
           slug,
-          plan: 'BASIC',
+          plan: PlanType.ESSENCIAL,
           isActive: true,
           utmSource: utmSource || null,
           utmMedium: utmMedium || null,

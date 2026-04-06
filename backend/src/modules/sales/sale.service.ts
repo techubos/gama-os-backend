@@ -221,7 +221,7 @@ export class SaleService {
                 metrics
             };
         } catch (error) {
-            console.error("PDV CALCULATE ERROR FULL:", error);
+            logger.error("PDV CALCULATE ERROR FULL:", error);
             throw error;
         }
     }
@@ -230,26 +230,6 @@ export class SaleService {
         const todayUTC = startOfDayUTC();
         // 0. Blindagem de Fechamento Mensal (Lock de Escrita)
         await PeriodService.validatePeriodOpen(storeId, todayUTC);
-
-        // ⚠️ SEGURANÇA: Verificar idempotency key para prevenir double-processing
-        if (input.idempotencyKey) {
-            const existingSale = await prisma.sale.findFirst({
-                where: {
-                    storeId,
-                    idempotencyKey: input.idempotencyKey,
-                    status: 'COMPLETED'
-                }
-            });
-            if (existingSale) {
-                logger.info('IDEMPOTENCY_HIT: Venda já processada', {
-                    storeId,
-                    idempotencyKey: input.idempotencyKey,
-                    existingSaleId: existingSale.id
-                });
-                // Retornar a venda existente em vez de criar duplicata
-                return existingSale;
-            }
-        }
 
         // --- BLINDAGEM DE INTEGRIDADE RELACIONAL (FORENSIC HARDENING) ---
         const { OwnershipHelper } = await import('../../utils/ownership.utils.js');
@@ -296,6 +276,26 @@ export class SaleService {
         // Tudo validado, executar a transação do banco de dados (Estoque + Venda)
 
         const sale = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // ✅ ATOMIC: Idempotency check DENTRO da transação para prevenir race conditions
+            if (input.idempotencyKey) {
+                const existingSale = await tx.sale.findFirst({
+                    where: {
+                        storeId,
+                        idempotencyKey: input.idempotencyKey,
+                        status: 'COMPLETED'
+                    }
+                });
+                if (existingSale) {
+                    logger.info('IDEMPOTENCY_HIT: Venda já processada', {
+                        storeId,
+                        idempotencyKey: input.idempotencyKey,
+                        existingSaleId: existingSale.id
+                    });
+                    // Retornar a venda existente em vez de criar duplicata
+                    return existingSale;
+                }
+            }
+
             // ✅ ATOMIC: getNextNumber agora usa SaleSequence.upsert dentro da transaction
             const saleNumber = await this.getNextNumber(tx, storeId);
 

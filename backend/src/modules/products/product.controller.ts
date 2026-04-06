@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { ProductService } from './product.service.js';
 import { AuditService } from '../../services/audit-service.js';
 import { AuthenticatedRequest } from '../../types/index.js';
+import { logger } from '../../config/logger.js';
 
 export class ProductController {
     static async list(req: Request, res: Response, next: NextFunction) {
@@ -144,7 +145,7 @@ export class ProductController {
 
             res.json({ success: true, data: result });
         } catch (error: any) {
-            console.error('getCriticalProducts error:', error.message);
+            logger.error('getCriticalProducts error:', error);
             res.status(500).json({ success: false, error: { message: error.message, code: 'CRITICAL_ERROR' } });
         }
     }

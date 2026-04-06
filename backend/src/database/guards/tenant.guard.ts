@@ -1,5 +1,14 @@
 import { logger } from '../../config/logger.js';
 import { AppError } from '../../utils/errors.js';
+import { validate as uuidValidate, version as uuidVersion } from 'uuid';
+
+/**
+ * Validates that a string is a UUID v4 (cryptographically random).
+ * Portal tokens MUST be cryptographically random UUIDs to prevent guessing.
+ */
+function isValidUUIDv4(token: string): boolean {
+    return uuidValidate(token) && uuidVersion(token) === 4;
+}
 
 const PROTECTED_MODELS = [
     'PrintConfig', 'User', 'Client', 'OSSequence', 'SaleSequence',
@@ -34,15 +43,18 @@ export const tenantGuard = {
                         // 4. data[].storeId (createMany)
                         // 5. Compound unique keys: where.storeId_xxx.storeId (Prisma compound unique syntax)
                         // 6. Exceção para portalToken (rotas públicas de portal do cliente)
+                        // MID-1 SECURITY: Portal tokens MUST be cryptographically random UUIDs
+                        // Lookup is only allowed if portalToken is a valid UUID v4 format
+                        const portalToken = args?.where?.portalToken;
                         const isPortalTokenLookup = model === 'Client' && (
                             operation === 'findFirst' || operation === 'findUnique'
-                        ) && args?.where?.portalToken;
+                        ) && portalToken && isValidUUIDv4(portalToken);
 
                         // Exceção para Store: Store é a entidade raiz (não tem storeId pai)
-                        // Permite lookup por ID primário diretamente
-                        const isStoreLookupById = model === 'Store' && (
+                        // Permite lookup por ID primário ou slug (para validação única durante registro)
+                        const isStoreLookupByIdOrSlug = model === 'Store' && (
                             operation === 'findUnique' || operation === 'findFirst'
-                        ) && args?.where?.id;
+                        ) && (args?.where?.id || args?.where?.slug);
 
                         // Exceção para Store.create: Trial registration cria Store sem storeId
                         // pois é a primeira entidade (raiz) sendo criada
@@ -53,8 +65,8 @@ export const tenantGuard = {
                                 model, operation
                             });
                         }
-                        if (isStoreLookupById) {
-                            logger.warn('TENANT_BYPASS: Store lookup by ID', {
+                        if (isStoreLookupByIdOrSlug) {
+                            logger.warn('TENANT_BYPASS: Store lookup by ID or slug', {
                                 model, operation
                             });
                         }
@@ -76,7 +88,7 @@ export const tenantGuard = {
                                 (v: any) => v && typeof v === 'object' && !Array.isArray(v) && v.storeId
                             ));
 
-                        if (!hasStoreId && !isPortalTokenLookup && !isStoreLookupById && !isStoreCreate) {
+                        if (!hasStoreId && !isPortalTokenLookup && !isStoreLookupByIdOrSlug && !isStoreCreate) {
                             logger.error(`TENANT_GUARD: Missing storeId in ${model}.${operation}`, {
                                 operation,
                                 model,

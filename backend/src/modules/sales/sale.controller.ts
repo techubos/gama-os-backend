@@ -5,6 +5,7 @@ import { AuditService } from '../../services/audit-service.js';
 import { AuthenticatedRequest } from '../../types/index.js';
 import { ReportExportService } from '../reports_engine/services/report-export.service.js';
 import { prisma } from '../../config/database.js';
+import { logger } from '../../config/logger.js';
 
 export class SaleController {
     static async create(req: Request, res: Response, next: NextFunction) {
@@ -139,19 +140,13 @@ export class SaleController {
 
     static async calculate(req: Request, res: Response, next: NextFunction) {
         try {
-            console.log("=================================");
-            console.log("PDV CALCULATE INPUT");
-            console.log(JSON.stringify(req.body, null, 2));
-            console.log("=================================");
+            logger.debug("PDV CALCULATE INPUT", { body: req.body });
 
             const authReq = req as AuthenticatedRequest;
             const validated = calculateSaleSchema.parse(req.body);
             const result = await SaleService.calculate(authReq.storeId!, { ...validated, sellerId: validated.sellerId || authReq.user?.sub });
 
-            console.log("=================================");
-            console.log("PDV CALCULATE RESULT");
-            console.log(JSON.stringify(result, null, 2));
-            console.log("=================================");
+            logger.debug("PDV CALCULATE RESULT", { result });
 
             res.json({ success: true, data: result });
         } catch (error) {

@@ -18,7 +18,7 @@ class CacheService {
             cacheMissesTotal.inc();
             return null;
         } catch (error) {
-            console.error(`[CacheService] Erro ao buscar chave ${key}:`, error);
+            logger.error(`[CacheService] Erro ao buscar chave ${key}:`, error);
             return null;
         }
     }
@@ -30,7 +30,7 @@ class CacheService {
         try {
             await redis.set(key, JSON.stringify(value), 'EX', ttl);
         } catch (error) {
-            console.error(`[CacheService] Erro ao salvar chave ${key}:`, error);
+            logger.error(`[CacheService] Erro ao salvar chave ${key}:`, error);
         }
     }
 
@@ -65,7 +65,7 @@ class CacheService {
                 await redis.del(key);
             }
         } catch (error) {
-            console.error(`[CacheService] Erro ao invalidar chave ${key}:`, error);
+            logger.error(`[CacheService] Erro ao invalidar chave ${key}:`, error);
         }
     }
 

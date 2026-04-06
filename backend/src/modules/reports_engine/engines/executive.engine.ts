@@ -1,6 +1,7 @@
 import { prisma } from '../../../config/database.js';
 import { PeriodService } from '../../finances/period.service.js';
 import { GoalService } from '../../goals/goal.service.js';
+import { logger } from '../../../config/logger.js';
 
 export class ExecutiveEngine {
     static async getExecutiveSummary(storeId: string, month: number, year: number) {
@@ -9,7 +10,7 @@ export class ExecutiveEngine {
         try {
             isClosed = await PeriodService.isPeriodClosed(storeId, month, year);
         } catch (e) {
-            console.error('Erro ao verificar período fechado, usando padrão ABERTO:', e);
+            logger.error('Erro ao verificar período fechado, usando padrão ABERTO:', e);
         }
 
         // 2. Extrair Datas do Mês exato para Filtragem
@@ -29,27 +30,27 @@ export class ExecutiveEngine {
                 prisma.sale.aggregate({
                     where: { storeId, status: 'COMPLETED', createdAt: { gte: startDate, lte: endDate } },
                     _sum: { netAmount: true, costAmount: true }
-                }).catch((e: any) => { console.error('Erro consulta vendas:', e); return { _sum: { netAmount: null, costAmount: null } }; }),
+                }).catch((e: any) => { logger.error('Erro consulta vendas:', e); return { _sum: { netAmount: null, costAmount: null } }; }),
                 // O.S.
                 prisma.serviceOrder.aggregate({
                     where: { storeId, status: 'DELIVERED', deliveredAt: { gte: startDate, lte: endDate } },
                     _sum: { paidAmount: true, partsCost: true }
-                }).catch((e: any) => { console.error('Erro consulta OS:', e); return { _sum: { paidAmount: null, partsCost: null } }; }),
+                }).catch((e: any) => { logger.error('Erro consulta OS:', e); return { _sum: { paidAmount: null, partsCost: null } }; }),
                 // Salário Fixo Mensal
                 prisma.user.findMany({
                     where: { storeId, isActive: true },
                     select: { baseSalary: true }
-                }).catch((e: any) => { console.error('Erro consulta usuários:', e); return []; }),
+                }).catch((e: any) => { logger.error('Erro consulta usuários:', e); return []; }),
                 // Comissões
                 prisma.commission.aggregate({
                     where: { storeId, status: isClosed ? 'PAID' : { in: ['PENDING', 'APPROVED', 'PAID'] }, createdAt: { gte: startDate, lte: endDate } },
                     _sum: { amount: true }
-                }).catch((e: any) => { console.error('Erro consulta comissões:', e); return { _sum: { amount: null } }; }),
+                }).catch((e: any) => { logger.error('Erro consulta comissões:', e); return { _sum: { amount: null } }; }),
                 // Despesas Fixas (OpEx)
                 prisma.financialTransaction.aggregate({
                     where: { storeId, type: 'OUT', status: 'PAID', paidDate: { gte: startDate, lte: endDate } },
                     _sum: { amount: true }
-                }).catch((e: any) => { console.error('Erro consulta despesas:', e); return { _sum: { amount: null } }; })
+                }).catch((e: any) => { logger.error('Erro consulta despesas:', e); return { _sum: { amount: null } }; })
             ]);
 
             salesAgg = results[0];
@@ -58,7 +59,7 @@ export class ExecutiveEngine {
             commissionsAgg = results[3];
             ledgerExpensesAgg = results[4];
         } catch (e) {
-            console.error('Erro crítico no bloco Promise.all principal:', e);
+            logger.error('Erro crítico no bloco Promise.all principal:', e);
             // Continua com valores padrão
         }
 
@@ -79,11 +80,11 @@ export class ExecutiveEngine {
                 orderBy: { createdAt: 'desc' },
                 take: 10
             }).catch((e: any) => {
-                console.error('Erro consulta metas:', e);
+                logger.error('Erro consulta metas:', e);
                 return [];
             });
         } catch (e) {
-            console.error('Erro ao buscar metas:', e);
+            logger.error('Erro ao buscar metas:', e);
         }
 
         const globalGoal = activeGoals?.[0];
@@ -94,7 +95,7 @@ export class ExecutiveEngine {
             try {
                 // Reaproveita engine preditivo de metas
                 const perf = await GoalService.calculateProgress(storeId, globalGoal.id).catch((e: any) => {
-                    console.error('Erro ao calcular progresso da meta:', e);
+                    logger.error('Erro ao calcular progresso da meta:', e);
                     return { percentage: 0, achieved: 0 };
                 });
                 const isAttaining = perf?.percentage >= 100;
@@ -115,7 +116,7 @@ export class ExecutiveEngine {
                     }
                 };
             } catch (e) {
-                console.error('Erro no processamento de metas:', e);
+                logger.error('Erro no processamento de metas:', e);
                 goalsImpact = { hasGlobalGoal: false, globalGoal: null };
             }
         }
