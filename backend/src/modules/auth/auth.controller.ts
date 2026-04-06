@@ -8,9 +8,9 @@ import { env } from '../../config/env.js';
 import { prisma } from '../../config/database.js';
 
 const getCookieSameSite = (): 'strict' | 'lax' | 'none' => {
-    // 'strict' provides better security - cookie only sent on same-site requests
-    // Note: 'lax' was used before for UX, changed to 'strict' for better security
-    return 'strict';
+    // 'lax' is needed for cross-origin requests (frontend:3000 -> api:3001)
+    // 'strict' would block cookies on all cross-origin requests
+    return 'lax';
 };
 
 const getCookieSecureFlag = (): boolean => {
