@@ -1,0 +1,4 @@
+-- Add onboarding fields to Store
+ALTER TABLE "Store" ADD COLUMN IF NOT EXISTS "onboardingStep" INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE "Store" ADD COLUMN IF NOT EXISTS "onboardingCompleted" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Store" ADD COLUMN IF NOT EXISTS "onboardingData" JSONB;
