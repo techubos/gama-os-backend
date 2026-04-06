@@ -2,6 +2,19 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import { logger } from './logger.js';
 import { registerGuards } from '../database/guards/register-guards.js';
 import { slowQueriesTotal, dbQueryDuration } from '../monitoring/metrics.js';
+import { SLOW_QUERY_THRESHOLD_DB_MS } from '../constants.js';
+
+// Connection pool configuration for 20k+ users
+// PERFORMANCE FIX: Increased default from 200 to 1000 connections to handle concurrent load
+const DATABASE_CONNECTION_LIMIT = parseInt(process.env.DATABASE_CONNECTION_LIMIT || '1000', 10);
+const DATABASE_POOL_TIMEOUT = parseInt(process.env.DATABASE_POOL_TIMEOUT || '30', 10);
+
+function buildDatabaseUrlWithPool(baseUrl: string | undefined): string | undefined {
+    if (!baseUrl) return undefined;
+
+    const separator = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${separator}connection_limit=${DATABASE_CONNECTION_LIMIT}&pool_timeout=${DATABASE_POOL_TIMEOUT}`;
+}
 
 const basePrisma = new PrismaClient({
     log: [
@@ -10,6 +23,11 @@ const basePrisma = new PrismaClient({
         { emit: 'event', level: 'warn' },
         { emit: 'event', level: 'info' }
     ],
+    datasources: {
+        db: {
+            url: buildDatabaseUrlWithPool(process.env.DATABASE_URL)
+        }
+    }
 });
 
 // Ativar ULTRA GUARD (Tenant Isolation + Limits + Monitoring)
@@ -42,7 +60,7 @@ basePrisma.$on('query' as any, (e: any) => {
     }
 
     // Detecção de Query Lenta (> 100ms conforme Patch)
-    if (duration > 100) {
+    if (duration > SLOW_QUERY_THRESHOLD_DB_MS) {
         logger.warn('⚠️ Slow query detected', {
             query: e.query,
             params: e.params,

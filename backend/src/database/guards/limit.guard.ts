@@ -1,12 +1,7 @@
+/**
+ * NO-OP guard - limit logic moved to prisma-limit-middleware.ts
+ * Kept as placeholder to maintain guard registration pattern.
+ */
 export const limitGuard = {
-    query: {
-        $allModels: {
-            async findMany({ args, query }: any) {
-                if (args.take === undefined && args.cursor === undefined) {
-                    args.take = 50;
-                }
-                return query(args);
-            },
-        },
-    },
+    query: {},
 };

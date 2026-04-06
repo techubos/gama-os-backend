@@ -2,6 +2,8 @@ import rateLimit from 'express-rate-limit';
 import RedisStore from 'rate-limit-redis';
 import { redis } from '../config/redis.js';
 import { env } from '../config/env.js';
+import { ONE_MINUTE_MS, FIFTEEN_MINUTES_MS } from '../constants.js';
+import { logger } from '../config/logger.js';
 
 /**
  * Rate Limiting com Redis como store (distribuído).
@@ -10,20 +12,83 @@ import { env } from '../config/env.js';
  * - API geral: 100 req / minuto por usuário
  * - Operações financeiras: 30 req / minuto por usuário
  * - Relatórios pesados: 5 req / minuto por usuário
+ *
+ * RESILIENCIA: Rate limiting fail-open (permite requests se Redis cair).
+ * Isso evita que Redis seja SPOF - se Redis falhar, requests continuam
+ * sendo processados sem rate limiting (melhor disponibilidade).
+ * Para HA completo em produção: configurar Redis Sentinel ou Cluster.
  */
 
-// Helper para identificar o usuário ou IP
-const keyGenerator = (req: any) => {
-    return req.user?.id || req.ip || 'unknown-ip';
+// Circuit breaker state for Redis failures
+let redisAvailable = true;
+let lastRedisFailure = 0;
+const REDIS_CIRCUIT_BREAKER_TIMEOUT_MS = 30000; // 30s before trying Redis again
+
+// Helper to check Redis availability with circuit breaker
+const checkRedisAvailability = () => {
+    if (!redisAvailable) {
+        const now = Date.now();
+        if (now - lastRedisFailure > REDIS_CIRCUIT_BREAKER_TIMEOUT_MS) {
+            redisAvailable = true; // Try again
+        }
+    }
+    return redisAvailable;
+};
+
+// Wrapper for Redis calls with circuit breaker - fails OPEN (allows requests) if Redis is down
+// Fail-open chosen: availability > strict rate limiting during Redis outages
+const safeRedisCall = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
+    if (!checkRedisAvailability()) {
+        logger.warn('Rate limit Redis circuit open, allowing request through (fail-open)');
+        return fallback;
+    }
+
+    try {
+        const result = await operation();
+        redisAvailable = true;
+        return result;
+    } catch (error) {
+        redisAvailable = false;
+        lastRedisFailure = Date.now();
+        logger.error('Rate limit Redis error, circuit breaker opened - failing open', {
+            error: error instanceof Error ? error.message : 'Unknown error'
+        });
+        return fallback;
+    }
+};
+
+// Helper to create a Redis store with circuit breaker
+const createRedisStore = (prefix: string) => {
+    const store = new RedisStore({
+        // @ts-ignore - RedisStore typing is complex
+        sendCommand: (command: string, ...args: string[]) => {
+            return safeRedisCall(
+                () => redis.call(command, ...args) as Promise<number>,
+                // Fail-open: return Infinity hits left = no rate limiting
+                Infinity
+            );
+        },
+    });
+    return store;
+};
+
+// Helper to create store with fallback
+const createStore = (prefix: string) => {
+    return new RedisStore({
+        // @ts-ignore - sendCommand signature
+        sendCommand: (command: string, ...args: string[]) => {
+            return safeRedisCall(
+                () => redis.call(command, ...args) as Promise<number>,
+                // Fail-open: return Infinity hits left = no rate limiting
+                Infinity
+            );
+        },
+    });
 };
 
 const commonConfig = {
     standardHeaders: true,
     legacyHeaders: false,
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-    }),
     handler: (req: any, res: any, _next: any, options: any) => {
         const retryAfter = Math.ceil(options.windowMs / 1000);
         res.set('Retry-After', String(retryAfter));
@@ -39,16 +104,17 @@ const commonConfig = {
     }
 };
 
+// Helper to identify the user or IP
+const keyGenerator = (req: any) => {
+    return req.user?.id || req.ip || 'unknown-ip';
+};
+
 // 1. AUTH ROUTES — limite geral para auth (10/min per IP + identifier)
 export const authLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 60 * 1000,
+    windowMs: ONE_MINUTE_MS,
     max: 10,
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:auth:',
-    }),
+    store: createStore('rl:auth:'),
     // keyGenerator composto: IP + identifier para prevenir ataques distribuídos
     keyGenerator: (req) => {
         const ip = req.ip || 'unknown-ip';
@@ -64,13 +130,9 @@ export const authLimiter = rateLimit({
 // 1b. LOGIN — limite estrito contra brute-force (5/15min per IP + email)
 export const loginLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 15 * 60 * 1000, // 15 minutos
+    windowMs: FIFTEEN_MINUTES_MS,
     max: 5, // 5 tentativas / 15min - mesmo em dev, brute-force não é aceitável
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:login:',
-    }),
+    store: createStore('rl:login:'),
     // keyGenerator composto: IP + email para prevenir brute-force distribuído
     keyGenerator: (req) => {
         const ip = req.ip || 'unknown-ip';
@@ -87,13 +149,9 @@ export const loginLimiter = rateLimit({
 // 2. PUBLIC PORTALS (60/min per IP)
 export const publicLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 60 * 1000,
+    windowMs: ONE_MINUTE_MS,
     max: 60,
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:public:',
-    }),
+    store: createStore('rl:public:'),
     keyGenerator: (req) => req.ip || 'unknown-ip',
     message: {
         success: false,
@@ -106,13 +164,9 @@ export const publicLimiter = rateLimit({
 // Em prod: 300/min per User (identificado por JWT userId)
 export const apiLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 60 * 1000,
+    windowMs: ONE_MINUTE_MS,
     max: parseInt(process.env.API_RATE_LIMIT || '300'), // 300/min em prod, configurável via env
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:api:',
-    }),
+    store: createStore('rl:api:'),
     keyGenerator,
     message: {
         success: false,
@@ -123,13 +177,9 @@ export const apiLimiter = rateLimit({
 // 4. ADMIN / INTERNAL (120/min per User)
 export const adminLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 60 * 1000,
+    windowMs: ONE_MINUTE_MS,
     max: 120,
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:admin:',
-    }),
+    store: createStore('rl:admin:'),
     keyGenerator,
     message: {
         success: false,
@@ -140,13 +190,9 @@ export const adminLimiter = rateLimit({
 // 5. REFRESH TOKEN — limite para evitar abuse (60/min per IP)
 export const refreshLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 60 * 1000,
+    windowMs: ONE_MINUTE_MS,
     max: 60,
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:refresh:',
-    }),
+    store: createStore('rl:refresh:'),
     keyGenerator: (req) => req.ip || 'unknown-ip',
     message: {
         success: false,
@@ -164,13 +210,9 @@ export const reportsRateLimit = adminLimiter;
 // Tokens são UUID v4 (122 bits), mas mesmo assim limitamos para evitar ataques de força
 export const trialConfirmLimiter = rateLimit({
     ...commonConfig,
-    windowMs: 60 * 1000,
+    windowMs: ONE_MINUTE_MS,
     max: 10,
-    store: new RedisStore({
-        // @ts-expect-error - RedisStore expects ioredis compatible client
-        sendCommand: (...args: string[]) => redis.call(...args),
-        prefix: 'rl:trial:confirm:',
-    }),
+    store: createStore('rl:trial:confirm:'),
     keyGenerator: (req) => req.ip || 'unknown-ip',
     message: {
         success: false,
