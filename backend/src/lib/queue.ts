@@ -1,22 +1,33 @@
 import { Queue } from "bullmq";
-import { redis } from "../config/redis.js";
+import Redis from "ioredis";
+import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
+import { REDIS_CONNECT_TIMEOUT_MS } from "../constants.js";
 
 /**
- * Centralized Redis connection for BullMQ queues (shared via config/redis.ts)
+ * BullMQ requires maxRetriesPerRequest: null for blocking operations
  */
+const bullMqRedisOptions = {
+    maxRetriesPerRequest: null,
+    connectTimeout: REDIS_CONNECT_TIMEOUT_MS,
+    retryStrategy(times: number) {
+        const delay = Math.min(times * 50, 2000);
+        return delay;
+    },
+    enableReadyCheck: true,
+};
 
-// Use duplicate() for each queue to avoid sharing the main connection
-const createQueueConnection = () => redis.duplicate();
+// Create a dedicated Redis connection for BullMQ
+const createBullMqConnection = () => new Redis(env.REDIS_URL || 'redis://localhost:6379', bullMqRedisOptions);
 
 // Redis connection for workers (exported for backward compatibility)
-export const redisConnection = createQueueConnection();
+export const redisConnection = createBullMqConnection();
 
 /**
  * Fila de processamento de expiração de garantias
  */
 export const warrantyQueue = new Queue("warranty-expiration", {
-    connection: createQueueConnection() as any,
+    connection: createBullMqConnection() as any,
     defaultJobOptions: {
         attempts: 3,
         backoff: {
@@ -32,7 +43,7 @@ export const warrantyQueue = new Queue("warranty-expiration", {
  * Fila de expiração de trials
  */
 export const trialQueue = new Queue("trial-expiration", {
-    connection: createQueueConnection() as any,
+    connection: createBullMqConnection() as any,
     defaultJobOptions: {
         attempts: 3,
         backoff: {
@@ -48,7 +59,7 @@ export const trialQueue = new Queue("trial-expiration", {
  * Fila de notificações de trial (D+3, D+7, etc)
  */
 export const trialNotificationsQueue = new Queue("trial-notifications", {
-    connection: createQueueConnection() as any,
+    connection: createBullMqConnection() as any,
     defaultJobOptions: {
         attempts: 2,
         backoff: {

@@ -20,4 +20,4 @@ router.post('/complete', OnboardingController.complete);
 // POST /api/onboarding/skip — pula step atual
 router.post('/skip', OnboardingController.skip);
 
-export { router as onboardingRoutes };
+export default router;

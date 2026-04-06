@@ -1,12 +1,23 @@
 import { Worker, Job } from 'bullmq';
-import { redis } from '../../config/redis.js';
+import Redis from 'ioredis';
 import { logger } from '../../config/logger.js';
 import { ReportExportService } from '../../modules/reports_engine/services/report-export.service.js';
 import { env } from '../../config/env.js';
 import path from 'path';
 
-// Use a duplicated connection for the worker to avoid sharing the main connection
-const workerConnection = redis.duplicate();
+// BullMQ requires maxRetriesPerRequest: null
+const bullMqRedisOptions = {
+    maxRetriesPerRequest: null,
+    connectTimeout: 10000,
+    retryStrategy(times: number) {
+        const delay = Math.min(times * 50, 2000);
+        return delay;
+    },
+    enableReadyCheck: true,
+};
+
+// Dedicated connection for BullMQ worker
+const workerConnection = new Redis(env.REDIS_URL || 'redis://localhost:6379', bullMqRedisOptions);
 
 export const reportsWorker = new Worker(
     'reports',

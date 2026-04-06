@@ -15,6 +15,17 @@ const baseRedisOptions = {
     enableReadyCheck: true,
 };
 
+// BullMQ requires maxRetriesPerRequest: null for blocking operations
+const bullMqRedisOptions = {
+    maxRetriesPerRequest: null,
+    connectTimeout: REDIS_CONNECT_TIMEOUT_MS,
+    retryStrategy(times: number) {
+        const delay = Math.min(times * 50, 2000);
+        return delay;
+    },
+    enableReadyCheck: true,
+};
+
 // TODO (production): Configurar Redis Sentinel ou Cluster para HA
 // Sem Sentinel/Cluster, Redis é SPOF - se cair, rate limiting fail-open protege disponibilidade
 // Sentinel config example:

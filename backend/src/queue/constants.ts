@@ -1,10 +1,21 @@
-import { redis } from '../config/redis.js';
+import Redis from 'ioredis';
+import { env } from '../config/env.js';
 
 export const QUEUE_NAME = 'system-queue';
 
-// Use duplicate() to avoid sharing the main Redis connection
-// BullMQ requires its own connection instance
-export const connection = redis.duplicate();
+// BullMQ requires maxRetriesPerRequest: null for blocking operations
+const bullMqRedisOptions = {
+    maxRetriesPerRequest: null,
+    connectTimeout: 10000,
+    retryStrategy(times: number) {
+        const delay = Math.min(times * 50, 2000);
+        return delay;
+    },
+    enableReadyCheck: true,
+};
+
+// Create a dedicated Redis connection for BullMQ
+export const connection = new Redis(env.REDIS_URL || 'redis://localhost:6379', bullMqRedisOptions);
 
 export enum JobType {
     METRICS_AGGREGATION = 'metrics-aggregation',
