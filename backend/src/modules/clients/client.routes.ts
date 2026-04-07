@@ -9,6 +9,13 @@ const router = Router();
 
 // Todas as rotas agora são protegidas pelo globalRbacMiddleware no app.ts
 
+// GET /api/clients/stats - Estatísticas para KPIs (MÉDIO 13 fix)
+router.get(
+    '/stats',
+    requirePermission('clients:read'),
+    ClientController.getStats
+);
+
 // GET /api/clients
 router.get(
     '/',

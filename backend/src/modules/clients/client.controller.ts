@@ -23,6 +23,16 @@ export class ClientController {
         }
     }
 
+    static async getStats(req: Request, res: Response, next: NextFunction) {
+        try {
+            const authReq = req as AuthenticatedRequest;
+            const stats = await ClientService.getStats(authReq.storeId!);
+            res.json({ success: true, data: stats });
+        } catch (error) {
+            next(error);
+        }
+    }
+
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;

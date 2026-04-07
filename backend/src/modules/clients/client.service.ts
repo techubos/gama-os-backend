@@ -89,6 +89,39 @@ export class ClientService {
     }
 
     /**
+     * Retorna estatísticas de clientes para KPIs.
+     * CORRIGE MÉDIO 13: Antes usava filter() na página atual (errado).
+     * Agora usa counts reais do banco de dados.
+     */
+    static async getStats(storeId: string) {
+        const [
+            total,
+            activeCount,
+            inactiveCount,
+            withOpenOSCount,
+        ] = await Promise.all([
+            prisma.client.count({ where: { storeId, deletedAt: null } }),
+            prisma.client.count({ where: { storeId, deletedAt: null, isActive: true } }),
+            prisma.client.count({ where: { storeId, deletedAt: null, isActive: false } }),
+            // Clientes com OS em aberto (não DELIVERED nem CANCELLED)
+            prisma.serviceOrder.groupBy({
+                by: ['clientId'],
+                where: {
+                    storeId,
+                    status: { notIn: ['DELIVERED', 'CANCELLED'] },
+                },
+            }),
+        ]);
+
+        return {
+            total,
+            activeCount,
+            inactiveCount,
+            withOpenOSCount: withOpenOSCount.length,
+        };
+    }
+
+    /**
      * Cria um novo cliente.
      */
     static async create(storeId: string, input: CreateClientInput) {
