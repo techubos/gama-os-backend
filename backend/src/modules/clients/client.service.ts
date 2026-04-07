@@ -72,8 +72,9 @@ export class ClientService {
             };
         });
 
+        // CORRIGE MÉDIO 14: Usa 'items' em vez de 'data' para evitar tripla nestagem
         const result = {
-            data: enriched,
+            items: enriched,
             pagination: {
                 page,
                 limit,

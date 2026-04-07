@@ -17,7 +17,8 @@ export class ClientController {
                 sortOrder: (req.query.sortOrder as 'asc' | 'desc') || 'desc',
             });
 
-            res.json({ success: true, data: result });
+            // CORRIGE MÉDIO 14: Usa spread para evitar tripla nestagem
+            res.json({ success: true, ...result });
         } catch (error) {
             next(error);
         }
