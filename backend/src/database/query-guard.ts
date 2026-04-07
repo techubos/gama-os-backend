@@ -54,7 +54,7 @@ export const queryGuardExtension = {
                         const isUserLoginQuery = model === 'User' && (operation === 'findFirst' || operation === 'findUnique') && !!args?.where?.email;
 
                         // findUnique pode usar storeId_id (índice composto), mas geralmente temos storeId no where
-                        if (!hasStoreId && operation !== 'findUnique' && operation !== 'findUniqueOrThrow' && !isUserLoginQuery) {
+                        if (!hasStoreId && operation !== 'findUnique' && !isUserLoginQuery) {
                             metricsService.recordTenantViolation();
                             logger.error(`>>> QUERY GUARD VIOLATION: Model [${model}] Operation [${operation}] CALLED WITHOUT STOREID.`, {
                                 model,
