@@ -13,6 +13,24 @@ import { PlanType } from '../subscription/enums/plan-type.enum.js';
 // CONSTANTS
 // ============================================================
 const TOKEN_EXPIRY_HOURS = 24;
+
+// Permissões limitadas para usuários trial
+// Em vez de ['*'] (todas), trial tem um subconjunto para testar o sistema
+const TRIAL_PERMISSIONS = [
+    'dashboard:read',
+    'clients:read',
+    'clients:create',
+    'service_orders:read',
+    'service_orders:create',
+    'products:read',
+    'products:create',
+    'sales:read',
+    'sales:create',
+    'quotes:read',
+    'quotes:create',
+    'warranties:read',
+    'warranties:create',
+];
 const BCRYPT_ROUNDS = 10;
 const SLUG_MAX_RETRIES = 10;
 
@@ -118,7 +136,7 @@ export class TrialService {
           email,
           passwordHash,
           role: 'OWNER',
-          permissions: JSON.stringify(['*']),
+          permissions: JSON.stringify(TRIAL_PERMISSIONS),
           isActive: true,
         },
       });
