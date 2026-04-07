@@ -88,6 +88,20 @@ export const ServiceOrderService = {
 
         // Calcular total (TUDO NO BACKEND — REGRA ABSOLUTA)
         const items = (input as any).serviceItems || [];
+
+        // VALIDAÇÃO DE PREÇO DE ITEMS PERSONALIZADOS (CRÍTICO)
+        // Items sem productId (custom services) devem ter preço válido
+        const customItems = items.filter((item: any) => !item.productId);
+        for (const item of customItems) {
+            if (typeof item.price !== 'number' || item.price < 0) {
+                throw new AppError(`Item personalizado "${item.name}" tem preço inválido: ${item.price}. Preço deve ser >= 0.`);
+            }
+            if (item.price === 0 && !input.laborCost && !input.partsCost) {
+                // Se todos os items tem price=0 e não há custos de mão de obra/peças, a OS seria gratuita
+                // Mas se há custos, aceitamos price=0 como "serviço incluso"
+            }
+        }
+
         let serviceItemsTotal = 0;
         if (items.length > 0) {
             serviceItemsTotal = items.reduce((sum: number, item: any) => {
