@@ -4,7 +4,6 @@ import { WarrantyStatus, WarrantyType, Prisma } from '@prisma/client';
 import { CreationEngine } from '../engines/creation.engine.js';
 import { ClaimsEngine } from '../engines/claims.engine.js';
 import { MetricsEngine } from '../engines/metrics.engine.js';
-import { ExpirationEngine } from '../engines/expiration.engine.js';
 import { CreateWarrantyInput, ClaimWarrantyInput } from '../types/warranty.types.js';
 
 export class WarrantyService {
@@ -31,8 +30,9 @@ export class WarrantyService {
             ];
         }
 
-        // Processar expirações de forma passiva na listagem (Fase 5 parcial)
-        await ExpirationEngine.processExpirations(storeId);
+        // NOTA: ExpirationEngine.processExpirations foi REMOVIDO daqui.
+        // Processar expirações DEVE ser feito via cron job, não inline com list.
+        // Isso evita side-effects em operações de leitura.
 
         const [warrantiesRaw, total, metrics] = await Promise.all([
             prisma.warranty.findMany({
