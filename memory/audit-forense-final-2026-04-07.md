@@ -149,6 +149,11 @@ O GAMA OS é um ERP/Web para oficinas e lojas de eletrônicos.
   - Mudança: removido updateClientHealth() do getById()
   - Verificação: auditoria forense pesada PASS
 
+- [x] MÉDIO 13: Client KPI page data ✅ CORRIGIDO (commit f00d647)
+  - Arquivo: client.service.ts, client.controller.ts, client.routes.ts
+  - Mudança: adiciona GET /clients/stats com contagens reais do banco
+  - Verificação: auditoria forense pesada PASS
+
 - [x] MÉDIO 15: Warranty ExpirationEngine ✅ CORRIGIDO (commit b2642bf)
   - Arquivo: warranty.service.ts:35
   - Mudança: removido ExpirationEngine.processExpirations da list (era side-effect)
@@ -157,6 +162,14 @@ O GAMA OS é um ERP/Web para oficinas e lojas de eletrônicos.
 - [x] MÉDIO 17: Finance page limit 100 ✅ CORRIGIDO (commit 0c76773)
   - Arquivo: finance-transaction.service.ts:72
   - Mudança: aumenta limit de 100 para 200 por página
+
+- [x] MÉDIO 18: Custom items price validation ✅ CORRIGIDO (commit e49d7db)
+  - Arquivo: service-order.service.ts
+  - Mudança: adiciona validação de preço para custom items (não pode ser negativo)
+
+- [x] MÉDIO 19: Trial com permissão * ✅ CORRIGIDO (commit 645426b)
+  - Arquivo: trial.service.ts
+  - Mudança: remove wildcard permissions, trial tem permissões limitadas explícitas
   - Verificação: auditoria forense pesada PASS
 
 - [x] MÉDIO 18: Custom items price validation ✅ CORRIGIDO (commit e49d7db)
@@ -172,10 +185,9 @@ O GAMA OS é um ERP/Web para oficinas e lojas de eletrônicos.
 - [x] MÉDIO 20: Asaas webhook idempotency ✅ JÁ IMPLEMENTADO
   - Verificação: asaasPaymentId tem @unique, webhook já verifica antes de processar
 
-### REMAINING (MÉDIO 13-14, MENORES 21-30)
-- MÉDIO 13: Frontend KPI usa page data not total (requer mudança API backend)
-- MÉDIO 14: Dashboard triplo data.data.data (requer padronização API response)
-- MENORES 21-30: Placeholder guards, hardcoded strings, memoization errors
+### REMAINING (MÉDIO 14, MENORES 22-30)
+- MÉDIO 14: Dashboard triplo data.data.data (requer refatoração arquitetural de API)
+- MENORES: Hardcoded strings, memoization errors (minor issues)
 
 ## COMMITS FEITOS (main branch)
 - 20914a9 fix: query-guard - findUniqueOrThrow agora exige storeId
@@ -191,3 +203,5 @@ O GAMA OS é um ERP/Web para oficinas e lojas de eletrônicos.
 - 0c76773 fix(finance): aumenta limit de 100 para 200 por página
 - e49d7db fix(service-order): adiciona validação de preço para custom items
 - 645426b fix(trial): remove wildcard permissions - trial com permissões limitadas
+- f00d647 fix(client): adiciona endpoint GET /clients/stats para KPIs corretos
+- c9f5724 fix(guard): remove placeholder limitGuard (no-op)
