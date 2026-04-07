@@ -124,10 +124,10 @@ export class GoalService {
             }
 
             const [salesAgg, osRealizedAgg, osPipelineAgg, osDeliveredCount] = await Promise.all([
-                prisma.sale.aggregate({ _sum: { netAmount: true, costAmount: true }, _count: { id: true }, where: whereSale }).catch(() => ({ _sum: { netAmount: 0, costAmount: 0 }, _count: { id: 0 } })),
-                prisma.serviceOrder.aggregate({ _sum: { paidAmount: true, partsCost: true, laborCost: true }, _count: { id: true }, where: whereOSRealized }).catch(() => ({ _sum: { paidAmount: 0, partsCost: 0, laborCost: 0 }, _count: { id: 0 } })),
-                prisma.serviceOrder.aggregate({ _sum: { totalAmount: true }, where: whereOSPipeline }).catch(() => ({ _sum: { totalAmount: 0 } })),
-                prisma.serviceOrder.count({ where: whereOSDelivered }).catch(() => 0)
+                prisma.sale.aggregate({ _sum: { netAmount: true, costAmount: true }, _count: { id: true }, where: whereSale }),
+                prisma.serviceOrder.aggregate({ _sum: { paidAmount: true, partsCost: true, laborCost: true }, _count: { id: true }, where: whereOSRealized }),
+                prisma.serviceOrder.aggregate({ _sum: { totalAmount: true }, where: whereOSPipeline }),
+                prisma.serviceOrder.count({ where: whereOSDelivered })
             ]);
 
             const revenue = Number(salesAgg._sum?.netAmount || 0) + Number(osRealizedAgg._sum?.paidAmount || 0);
