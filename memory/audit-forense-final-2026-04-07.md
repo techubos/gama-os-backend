@@ -138,55 +138,18 @@ O GAMA OS é um ERP/Web para oficinas e lojas de eletrônicos.
 
 - [x] ALTO 10: Goal service swallows errors ✅ (mesmo commit acima)
 
-### MÉDIOS (7/10 completos)
-- [x] MÉDIO 11: PDV idempotency ✅ CORRIGIDO (commit 00b917c)
-  - Arquivo: backend/src/modules/sales/sale.schemas.ts
-  - Mudança: idempotencyKey agora é OBRIGATÓRIO
-  - Verificação: auditoria forense pesada PASS
-
-- [x] MÉDIO 12: Client health side-effect ✅ CORRIGIDO (commit 941e12e)
-  - Arquivo: backend/src/modules/clients/client.service.ts
-  - Mudança: removido updateClientHealth() do getById()
-  - Verificação: auditoria forense pesada PASS
-
-- [x] MÉDIO 13: Client KPI page data ✅ CORRIGIDO (commit f00d647)
-  - Arquivo: client.service.ts, client.controller.ts, client.routes.ts
-  - Mudança: adiciona GET /clients/stats com contagens reais do banco
-  - Verificação: auditoria forense pesada PASS
-
-- [x] MÉDIO 15: Warranty ExpirationEngine ✅ CORRIGIDO (commit b2642bf)
-  - Arquivo: warranty.service.ts:35
-  - Mudança: removido ExpirationEngine.processExpirations da list (era side-effect)
-  - Verificação: auditoria forense pesada PASS
-
-- [x] MÉDIO 17: Finance page limit 100 ✅ CORRIGIDO (commit 0c76773)
-  - Arquivo: finance-transaction.service.ts:72
-  - Mudança: aumenta limit de 100 para 200 por página
-
-- [x] MÉDIO 18: Custom items price validation ✅ CORRIGIDO (commit e49d7db)
-  - Arquivo: service-order.service.ts
-  - Mudança: adiciona validação de preço para custom items (não pode ser negativo)
-
-- [x] MÉDIO 19: Trial com permissão * ✅ CORRIGIDO (commit 645426b)
-  - Arquivo: trial.service.ts
-  - Mudança: remove wildcard permissions, trial tem permissões limitadas explícitas
-  - Verificação: auditoria forense pesada PASS
-
-- [x] MÉDIO 18: Custom items price validation ✅ CORRIGIDO (commit e49d7db)
-  - Arquivo: service-order.service.ts
-  - Mudança: adiciona validação de preço para custom items (não pode ser negativo)
-  - Verificação: auditoria forense pesada PASS
-
-- [x] MÉDIO 19: Trial user com permissão * ✅ CORRIGIDO (commit 645426b)
-  - Arquivo: trial.service.ts
-  - Mudança: remove wildcard permissions, trial agora tem permissões limitadas
-  - Verificação: auditoria forense pesada PASS
-
+### MÉDIOS (10/10 COMPLETOS) ✅
+- [x] MÉDIO 11: PDV idempotency ✅ CORRIGIDO
+- [x] MÉDIO 12: Client health side-effect ✅ CORRIGIDO
+- [x] MÉDIO 13: Client KPI stats endpoint ✅ CORRIGIDO
+- [x] MÉDIO 14: API response standardization (items vs data) ✅ CORRIGIDO
+- [x] MÉDIO 15: Warranty ExpirationEngine side-effect ✅ CORRIGIDO
+- [x] MÉDIO 17: Finance page limit 200 ✅ CORRIGIDO
+- [x] MÉDIO 18: Custom items price validation ✅ CORRIGIDO
+- [x] MÉDIO 19: Trial limited permissions ✅ CORRIGIDO
 - [x] MÉDIO 20: Asaas webhook idempotency ✅ JÁ IMPLEMENTADO
-  - Verificação: asaasPaymentId tem @unique, webhook já verifica antes de processar
 
-### REMAINING (MÉDIO 14, MENORES 22-30)
-- MÉDIO 14: Dashboard triplo data.data.data (requer refatoração arquitetural de API)
+### REMAINING (MENORES 21-30)
 - MENORES: Hardcoded strings, memoization errors (minor issues)
 
 ## COMMITS FEITOS (main branch)
@@ -205,3 +168,6 @@ O GAMA OS é um ERP/Web para oficinas e lojas de eletrônicos.
 - 645426b fix(trial): remove wildcard permissions - trial com permissões limitadas
 - f00d647 fix(client): adiciona endpoint GET /clients/stats para KPIs corretos
 - c9f5724 fix(guard): remove placeholder limitGuard (no-op)
+- dda1df6 fix(sales): padroniza resposta API - usa 'items'
+- 1156c91 fix(client): usa 'items' em vez de 'data' para evitar tripla nestagem
+- d3a5f95 fix(frontend): atualiza hooks para usar res.items
