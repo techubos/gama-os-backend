@@ -49,7 +49,66 @@ export class DashboardService {
             }
         });
 
-        // 5. Agregar dados
+        // 5. Buscar alertas operacionais REAIS
+        // CRÍTICO: Antes estava hardcoded []. Agora retorna alertas concretos.
+        const completedStatuses = ['DELIVERED', 'CANCELLED'];
+
+        // Alerta 1: OS atrasadas (estimatedDate passou e não foi entregue/cancelada)
+        const overdueOSCount = await prisma.serviceOrder.count({
+            where: {
+                storeId,
+                estimatedDate: { lt: new Date() },
+                status: { notIn: completedStatuses }
+            }
+        });
+
+        // Alerta 2: Produtos sem estoque (stock = 0)
+        const outOfStockCount = await prisma.product.count({
+            where: {
+                storeId,
+                isActive: true,
+                stock: { equals: 0 }
+            }
+        });
+
+        // Alerta 3: Produtos com estoque baixo (0 < stock <= minStock)
+        const lowStockCount = await prisma.product.count({
+            where: {
+                storeId,
+                isActive: true,
+                stock: { gt: 0 },
+                minStock: { gt: 0 },
+            }
+        });
+
+        // Construir lista de alertas operacionais
+        const operationalAlerts = [];
+        if (overdueOSCount > 0) {
+            operationalAlerts.push({
+                type: 'OVERDUE_OS',
+                severity: 'HIGH',
+                count: overdueOSCount,
+                message: `${overdueOSCount} OS(s) atrasada(s) além da data estimada`
+            });
+        }
+        if (outOfStockCount > 0) {
+            operationalAlerts.push({
+                type: 'OUT_OF_STOCK',
+                severity: 'CRITICAL',
+                count: outOfStockCount,
+                message: `${outOfStockCount} produto(s) sem estoque`
+            });
+        }
+        if (lowStockCount > 0) {
+            operationalAlerts.push({
+                type: 'LOW_STOCK',
+                severity: 'MEDIUM',
+                count: lowStockCount,
+                message: `${lowStockCount} produto(s) com estoque baixo`
+            });
+        }
+
+        // 6. Agregar dados
         // Se temos snapshots, o "mês" é a soma do snapshot recente + hoje
         // Mas para simplificar conforme o solicitado:
         const summary = {
@@ -57,10 +116,10 @@ export class DashboardService {
             monthlyProfit: (lastSnapshot?.profit || 0) + (currentDayMetric?.salesProfit || 0),
             osOpenedCount: (lastSnapshot?.osOpened || 0) + (currentDayMetric?.osOpened || 0),
             newClientsCount,
-            operationalAlerts: [] // Implementar lógica de alertas se houver
+            operationalAlerts
         };
 
-        // 6. Salvar no cache (60s)
+        // 7. Salvar no cache (60s)
         try {
             await redis.setex(cacheKey, 60, JSON.stringify(summary));
         } catch (error) {
