@@ -135,12 +135,11 @@ export class ClientService {
     /**
      * Retorna cliente pelo ID com visão 360°.
      * Inclui OS, totais financeiros e histórico.
+     *
+     * NOTA: Não atualiza health score aqui - isso era um side-effect anti-pattern.
+     * Health score deve ser atualizado separadamente via cronjob ou via atualização explícita.
      */
     static async getById(storeId: string, clientId: string) {
-        // Primeiro, atualiza o health score do cliente
-        const { ClientHealthService } = await import('../../services/client-health.service.js');
-        await ClientHealthService.updateClientHealth(storeId, clientId);
-        
         const client = await prisma.client.findFirst({
             where: { id: clientId, storeId, deletedAt: null },
             include: {
