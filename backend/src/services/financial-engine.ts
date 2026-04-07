@@ -21,8 +21,10 @@ export class FinancialEngine {
      */
     static calculateProductMetrics(salePrice: number | Decimal, costPrice: number | Decimal): FinancialMetrics {
         // Garantindo que convertemos o input (Decimal do Prisma ou Number) em inteiro limpo (sempre processado em centavos)
-        const sale = MonetaryUtil.floorCents(Math.max(0, typeof salePrice === 'number' ? salePrice : Number(salePrice)));
-        const cost = MonetaryUtil.floorCents(Math.max(0, typeof costPrice === 'number' ? costPrice : Number(costPrice)));
+        // CRÍTICO: Não usar Math.max(0,...) - valores negativos são VÁLIDOS (produtos vendidos亏本, promoções)
+        // Math.max(0,...) corrompia dados financeiros convertendo prejuízos em 0
+        const sale = MonetaryUtil.floorCents(typeof salePrice === 'number' ? salePrice : Number(salePrice));
+        const cost = MonetaryUtil.floorCents(typeof costPrice === 'number' ? costPrice : Number(costPrice));
 
         if (isNaN(sale) || isNaN(cost)) {
             return { profit: 0, margin: 0, markup: 0 };
