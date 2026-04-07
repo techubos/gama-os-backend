@@ -1,5 +1,38 @@
 import { z } from 'zod';
 
+/**
+ * Validação de CNPJ com checksum (algoritmo oficial brasileiro)
+ * Retorna true se CNPJ for válido, false caso contrário
+ */
+function validateCNPJ(cnpj: string): boolean {
+    if (!cnpj || cnpj.length !== 14) return false;
+    if (/^(\d)\1+$/.test(cnpj)) return false; // Rejeitasequências como 11111111111111
+
+    // Verificação do primeiro dígito
+    const weights1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+    let sum1 = 0;
+    for (let i = 0; i < 12; i++) {
+        sum1 += parseInt(cnpj[i]) * weights1[i];
+    }
+    const remainder1 = sum1 % 11;
+    const digit1 = remainder1 < 2 ? 0 : 11 - remainder1;
+
+    if (parseInt(cnpj[12]) !== digit1) return false;
+
+    // Verificação do segundo dígito
+    const weights2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+    let sum2 = 0;
+    for (let i = 0; i < 13; i++) {
+        sum2 += parseInt(cnpj[i]) * weights2[i];
+    }
+    const remainder2 = sum2 % 11;
+    const digit2 = remainder2 < 2 ? 0 : 11 - remainder2;
+
+    if (parseInt(cnpj[13]) !== digit2) return false;
+
+    return true;
+}
+
 export const registerSchema = z.object({
     storeName: z
         .string()
@@ -28,6 +61,7 @@ export const registerSchema = z.object({
     cnpj: z
         .string()
         .regex(/^\d{14}$/, 'CNPJ must be exactly 14 digits')
+        .refine(validateCNPJ, 'CNPJ checksum inválido')
         .optional(),
     phone: z
         .string()
