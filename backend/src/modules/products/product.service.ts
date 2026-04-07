@@ -31,12 +31,18 @@ export class ProductService {
         else if (status === 'out_of_stock') conditions.push({ stock: { lte: 0 } });
         // ✅ Otimizado: Filtro de estoque baixo nativo no Banco de Dados
         else if (status === 'low_stock') {
-            // minStock is per-product - must fetch and filter in memory
-            const allProducts = await prisma.product.findMany({
-                where: { storeId, stock: { gt: 0 } }
-            });
+            // CRÍTICO: Antes fazia full table scan buscando TODOS produtos e filtrando em memória
+            // Agora usa $queryRaw para filtrar no banco (indices compostos storeId+stock)
+            const lowStockIds = await prisma.$queryRaw<{ id: string }[]>`
+                SELECT id FROM "Product"
+                WHERE "storeId" = ${storeId}
+                AND "stock" > 0
+                AND "stock" <= "minStock"
+                AND "minStock" > 0
+                LIMIT 1000
+            `;
             conditions.push({
-                id: { in: allProducts.filter((p: { stock: number; minStock: number; id: string }) => p.stock <= p.minStock).map((p: { id: string }) => p.id) }
+                id: { in: lowStockIds.map((r: { id: string }) => r.id) }
             });
         }
 
