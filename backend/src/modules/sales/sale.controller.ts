@@ -38,7 +38,10 @@ export class SaleController {
                 paymentMethod: req.query.paymentMethod as any,
             });
 
-            res.json({ success: true, data: result });
+            // CORRIGE MÉDIO 14: Não embaixoar result.data dentro de data novamente
+            // Anterior: { success: true, data: { data: sales, pagination: {...} } }
+            // Agora: { success: true, data: sales, pagination: {...} }
+            res.json({ success: true, ...result });
         } catch (error) {
             next(error);
         }

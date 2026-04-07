@@ -610,8 +610,11 @@ export class SaleService {
             prisma.sale.count({ where })
         ]);
 
+        // CORRIGE MÉDIO 14: Usa 'items' em vez de 'data' para evitar tripla nestagem
+        // Anterior: { data: sales, pagination: {...} } → controller fazia { success: true, data: { data: sales } }
+        // Agora: { items: sales, pagination: {...} } → controller faz { success: true, items: sales, pagination: {...} }
         return {
-            data: sales,
+            items: sales,
             pagination: {
                 page,
                 limit,
