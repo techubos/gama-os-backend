@@ -223,7 +223,7 @@ export class GoalService {
                       AND "createdAt" >= ${monthStart}
                       AND "createdAt" <= ${monthEnd}
                     GROUP BY EXTRACT(DAY FROM "createdAt")
-                `.catch(() => []),
+                `,
                 // OS Paid aggregation by day using SQL
                 prisma.$queryRaw<Array<{ day: number; total: bigint }>>`
                     SELECT EXTRACT(DAY FROM COALESCE("deliveredAt", "updatedAt")) as day, SUM("paidAmount") as total
@@ -234,9 +234,9 @@ export class GoalService {
                       AND ("deliveredAt" >= ${monthStart} AND "deliveredAt" <= ${monthEnd}
                            OR "updatedAt" >= ${monthStart} AND "updatedAt" <= ${monthEnd})
                     GROUP BY EXTRACT(DAY FROM COALESCE("deliveredAt", "updatedAt"))
-                `.catch(() => []),
-                prisma.serviceOrder.count({ where: { storeId, status: 'DELIVERED', deliveredAt: { gte: monthStart, lte: monthEnd } } }).catch(() => 0),
-                prisma.goal.findFirst({ where: { storeId, isActive: true, userId: null, type: 'REVENUE' }, orderBy: { createdAt: 'desc' } }).catch(() => null)
+                `,
+                prisma.serviceOrder.count({ where: { storeId, status: 'DELIVERED', deliveredAt: { gte: monthStart, lte: monthEnd } } }),
+                prisma.goal.findFirst({ where: { storeId, isActive: true, userId: null, type: 'REVENUE' }, orderBy: { createdAt: 'desc' } })
             ]);
 
             // Build lookup maps for O(1) access
@@ -263,7 +263,7 @@ export class GoalService {
             try {
                 [periodsStatus, snapshots] = await Promise.all([
                     PeriodService.getPeriodsStatus(storeId, intervals),
-                    prisma.monthlySnapshot.findMany({ where: { storeId, OR: intervals.map(i => ({ month: i.month, year: i.year })) } }).catch(() => [])
+                    prisma.monthlySnapshot.findMany({ where: { storeId, OR: intervals.map(i => ({ month: i.month, year: i.year })) } })
                 ]);
             } catch (e) {
                 logger.error('[GoalService.getDashboard] Erro ao buscar períodos:', e);
@@ -282,7 +282,7 @@ export class GoalService {
                   AND "createdAt" >= ${new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), 1))}
                   AND "createdAt" <= ${monthEnd}
                 GROUP BY DATE_TRUNC('month', "createdAt")
-            `.catch(() => []);
+            `;
             const performanceMap = new Map(performanceData.map((p: any) => [`${new Date(p.month).getUTCFullYear()}-${new Date(p.month).getUTCMonth() + 1}`, Number(p.total)]));
 
             for (const interval of intervals) {
@@ -364,8 +364,8 @@ export class GoalService {
                 where: { storeId, isActive: true, role: { in: ['TECHNICIAN', 'SELLER', 'TECHNICIAN_SELLER', 'MANAGER', 'OWNER'] } }, 
                 select: { id: true, name: true, role: true }, 
                 take: 50  // Limit to 50 users to prevent performance issues
-            }).catch(() => []);
-            
+            });
+
             if (users.length === 0) return [];
 
             // PERFORMANCE FIX: Batch load ALL performance data for all users in ONE query
@@ -384,7 +384,7 @@ export class GoalService {
                       AND "sellerId" IN (${allUserIds})
                       AND "createdAt" >= ${start} AND "createdAt" <= ${end}
                     GROUP BY "sellerId"
-                `.catch(() => []),
+                `,
                 // OS paid revenue and count per user (technician) - alias to userId for consistent mapping
                 prisma.$queryRaw<Array<{ userId: string; revenue: bigint; osCount: bigint }>>`
                     SELECT "technicianId" as "userId",
@@ -398,7 +398,7 @@ export class GoalService {
                       AND ("deliveredAt" >= ${start} AND "deliveredAt" <= ${end}
                            OR "updatedAt" >= ${start} AND "updatedAt" <= ${end})
                     GROUP BY "technicianId"
-                `.catch(() => []),
+                `,
                 // OS pipeline total per user (technician) - alias to userId
                 prisma.$queryRaw<Array<{ userId: string; pipeline: bigint }>>`
                     SELECT "technicianId" as "userId",
@@ -410,7 +410,7 @@ export class GoalService {
                       AND "technicianId" IN (${allUserIds})
                       AND "createdAt" >= ${start} AND "createdAt" <= ${end}
                     GROUP BY "technicianId"
-                `.catch(() => []),
+                `,
                 // OS delivered count per user (technician) - alias to userId
                 prisma.$queryRaw<Array<{ userId: string; deliveredCount: bigint }>>`
                     SELECT "technicianId" as "userId",
@@ -421,7 +421,7 @@ export class GoalService {
                       AND "technicianId" IN (${allUserIds})
                       AND "deliveredAt" >= ${start} AND "deliveredAt" <= ${end}
                     GROUP BY "technicianId"
-                `.catch(() => [])
+                `
             ]);
 
             // Build lookup maps for O(1) access
