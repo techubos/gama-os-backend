@@ -69,7 +69,7 @@ export class FinanceTransactionService {
 
         // ✅ Paginação com limite padrão para evitar OOM
         const page = Math.max(1, parseInt(filters.page || '') || 1);
-        const limit = Math.min(100, Math.max(1, parseInt(filters.limit || '') || 50)); // Max 100 por página
+        const limit = Math.min(200, Math.max(1, parseInt(filters.limit || '') || 50)); // Max 200 por página
         const skip = (page - 1) * limit;
 
         // ✅ Calcular sumários no banco via aggregate — zero cálculos no frontend
