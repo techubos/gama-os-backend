@@ -34,8 +34,9 @@ export const createSaleSchema = z.object({
     tradeIn: tradeInSchema.optional().nullable(),
     notes: z.string().optional().nullable(),
     saleType: z.enum(['PDV', 'DEVICE', 'MIXED']).optional(),
-    // ⚠️ SEGURANÇA: Idempotency key para prevenir double-processing
-    idempotencyKey: z.string().optional(),
+    // ⚠️ SEGURANÇA: Idempotency key OBRIGATÓRIO para prevenir double-click = 2 vendas
+    // O frontend DEVE gerar um UUID antes de cada requisição de venda
+    idempotencyKey: z.string().min(1, 'Idempotency key é obrigatório para evitar vendas duplicadas'),
 });
 
 export const listSalesSchema = z.object({
