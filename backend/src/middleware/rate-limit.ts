@@ -86,6 +86,21 @@ const createStore = (prefix: string) => {
     });
 };
 
+// CRÍTICO FIX: Store que falha FECHADO para login (nunca permitir sem rate limiting)
+// Se Redis cair, rejeita login ao invés de permitir brute-force
+const createFailingClosedStore = (prefix: string) => {
+    return new RedisStore({
+        // @ts-ignore - sendCommand signature
+        sendCommand: (command: string, ...args: string[]) => {
+            return safeRedisCall(
+                () => redis.call(command, ...args) as Promise<number>,
+                // Fail-closed: return 0 hits left = reject immediately (rate limit exceeded)
+                0
+            );
+        },
+    });
+};
+
 const commonConfig = {
     standardHeaders: true,
     legacyHeaders: false,
@@ -128,11 +143,12 @@ export const authLimiter = rateLimit({
 });
 
 // 1b. LOGIN — limite estrito contra brute-force (5/15min per IP + email)
+// CRÍTICO: usa fail-closed store - se Redis cair, login é BLOQUEADO (não permite brute-force)
 export const loginLimiter = rateLimit({
     ...commonConfig,
     windowMs: FIFTEEN_MINUTES_MS,
     max: 5, // 5 tentativas / 15min - mesmo em dev, brute-force não é aceitável
-    store: createStore('rl:login:'),
+    store: createFailingClosedStore('rl:login:'),
     // keyGenerator composto: IP + email para prevenir brute-force distribuído
     keyGenerator: (req) => {
         const ip = req.ip || 'unknown-ip';
