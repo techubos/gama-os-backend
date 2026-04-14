@@ -107,31 +107,35 @@ const createFailingClosedStore = (prefix: string) => {
 
 // Fail-open store factory: se Redis cair, permite requests (em vez de bloquear tudo)
 // Usado em operações onde disponibilidade > segurança estrita
+// NOTE: Omitimos a tipagem completa do Store do rate-limit para evitar incompatibilidades
+// O runtime behavior é o que importa - a taxa de sucesso/currentHits é o suficiente
 function createFailingOpenStore(prefix: string, windowMs: number) {
-    return {
-        async increment(key: string): Promise<number> {
+    const store: any = {
+        async increment(key: string) {
             try {
                 const fullKey = `${prefix}${key}`;
                 const current = await redis.incr(fullKey);
                 await redis.expire(fullKey, Math.ceil(windowMs / 1000));
-                return current;
+                return { totalHits: current, remainingHits: Infinity };
             } catch {
-                return 0; // Fail-open: retorna 0 = sem rate limit
+                // Fail-open: retorna sem rate limit
+                return { totalHits: 0, remainingHits: Infinity };
             }
         },
-        async decrement(key: string): Promise<number> {
+        async decrement(key: string) {
             try {
                 return await redis.decr(`${prefix}${key}`);
             } catch {
                 return 0;
             }
         },
-        async resetKey(key: string): Promise<void> {
+        async resetKey(key: string) {
             try {
                 await redis.del(`${prefix}${key}`);
             } catch {}
         },
     };
+    return store;
 }
 
 const commonConfig = {
