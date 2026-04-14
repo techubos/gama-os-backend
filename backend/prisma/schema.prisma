@@ -150,6 +150,7 @@ model User {
   salesRelatedWarranties Warranty[]             @relation("UserToWarranty")
   warrantiesClaimed      WarrantyClaim[]        @relation("TechnicianClaims")
   passwordResetTokens    PasswordResetToken[]
+  consentLogs            ConsentLog[]
   diagnosticResults      DiagnosticResult[]
 
   @@unique([email, storeId])
@@ -182,6 +183,20 @@ model PasswordResetToken {
 
   @@index([userId])
   @@index([tokenHash])
+}
+
+model ConsentLog {
+  id          String   @id @default(cuid())
+  userId      String
+  consentType String   // TERMS_OF_USE | PRIVACY_POLICY | MARKETING
+  grantedAt   DateTime @default(now())
+  ipAddress   String?
+  userAgent   String?
+  version     String   // versão dos termos aceitos
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("consent_log")
 }
 
 model Client {
