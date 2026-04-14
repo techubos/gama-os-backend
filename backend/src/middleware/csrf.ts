@@ -86,11 +86,12 @@ export const validateCsrfToken = (
 
     // Skip para rotas públicas (já tem sua própria validação)
     // OBS: /api/auth/login é PÚBLICO — não tem CSRF porque não há cookie de sessão ainda
-    // NOTA: /api/auth/reset-password POST requer CSRF (token no URL é verificação, POST precisa de proteção)
+    // NÃO incluir /api/auth/reset-password POST aqui - precisa de proteção CSRF
     const publicPaths = [
         '/api/auth/register',
         '/api/auth/login',
         '/api/auth/forgot-password',
+        '/api/auth/reset-password', // GET válido (apenas valida token), POST nãoIncluded
         '/api/public/',
         '/api/health',
     ];

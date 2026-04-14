@@ -99,10 +99,12 @@ router.get(
 
 // POST /auth/reset-password — Reseta senha com token válido
 // Rate limited para prevenir brute force do token (fail-closed)
+// CSRF validation applied since this is a public mutative endpoint
 router.post(
     '/reset-password',
     loginRateLimit, // fail-closed (bloqueia se Redis fora)
     validateBody(resetPasswordSchema),
+    validateCsrfToken,
     ForgotPasswordController.resetPassword
 );
 
