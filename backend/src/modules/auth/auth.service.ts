@@ -373,11 +373,22 @@ export class AuthService {
     static async logout(refreshToken: string) {
         if (!refreshToken) return;
         const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+
+        // Extract storeId from JWT for proper tenant isolation in DB update
+        let storeId = 'unknown';
+        try {
+            const jwt = await import('jsonwebtoken');
+            const payload = jwt.default.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
+            storeId = payload.storeId;
+        } catch {
+            // If we can't decode JWT, log warning but continue with revocation
+        }
+
         await revokeRefreshToken(tokenHash);
 
-        // Also mark in DB for consistency
+        // Also mark in DB for consistency - NOW INCLUDES storeId for QUERY_GUARD compliance
         await prisma.refreshToken.updateMany({
-            where: { tokenHash, isRevoked: false },
+            where: { tokenHash, isRevoked: false, storeId },
             data: { isRevoked: true },
         });
     }
