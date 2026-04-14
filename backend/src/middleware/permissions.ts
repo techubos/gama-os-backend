@@ -16,8 +16,73 @@ import { ROLE_PERMISSIONS } from '../config/permissions.js';
  * ALIASES: Algumas permissões frontend têm nomes diferentes das backend.
  * Mapeamos elas aqui para manter compatibilidade.
  */
+/**
+ * PERMISSION ALIASES — Mapeia permissões frontend para backend.
+ *
+ * Frontend usa nomes simples: "pdv", "clients", "dashboard"
+ * Backend usa namespace completo: "sales:create", "clients:*", "dashboard:read"
+ *
+ * Cada entrada mapeia a permissão frontend → backend permissions.
+ */
 const PERMISSION_ALIASES: Record<string, string[]> = {
-    'pdv': ['sales:create', 'sales:*'], // Frontend 'pdv' = backend 'sales:create'
+    // PDV / Ponto de Venda — usado em sidebar E PDV screen
+    'pdv': ['sales:create', 'sales:read', 'sales:*'],
+
+    // Dashboard
+    'dashboard': ['dashboard:read', 'dashboard:*'],
+
+    // Clientes
+    'clients': ['clients:read', 'clients:create', 'clients:update', 'clients:delete', 'clients:*'],
+
+    // Ordens de Serviço
+    'service_orders': ['service_orders:read', 'service_orders:create', 'service_orders:update', 'service_orders:delete', 'service_orders:*'],
+
+    // Produtos / Estoque
+    'products': ['products:read', 'products:create', 'products:update', 'products:delete', 'products:*'],
+
+    // Inventário (mesmo que products)
+    'inventory': ['products:read', 'products:create', 'products:update', 'products:delete', 'products:*'],
+
+    // Máquinas de cartão — sem equivalente backend (apenas frontend)
+    // 'maquinas_cartao': [],
+
+    // Financeiro
+    'financial': ['financial:read', 'financial:*'],
+    'financial:cash_register': ['financial:cash_register:read', 'financial:cash_register:*'],
+
+    // Gestão de equipe
+    'team_management': ['employees:read', 'employees:create', 'employees:update', 'employees:delete', 'employees:*'],
+
+    // Metas
+    // 'goals': [],
+
+    // Centro operacional (alias para service_orders)
+    'operational_center': ['service_orders:read', 'service_orders:create', 'service_orders:update', 'service_orders:*'],
+
+    // Garantias
+    'warranties': ['warranties:read', 'warranties:create', 'warranties:update', 'warranties:delete', 'warranties:*'],
+
+    // Orçamentos / Quotes
+    'budgets': ['quotes:read', 'quotes:create', 'quotes:update', 'quotes:delete', 'quotes:*'],
+
+    // Tarefas
+    'tasks': ['tasks:read', 'tasks:create', 'tasks:update', 'tasks:delete', 'tasks:*'],
+
+    // Relatórios
+    'reports': ['reports:read', 'reports:*'],
+
+    // Auditoria
+    'audit': ['audit:read', 'audit:*'],
+
+    // Impressão — sem equivalente backend
+    // 'printing': [],
+
+    // Sugestões
+    'suggestions:view': ['suggestions:read', 'suggestions:view', 'suggestions:*'],
+    'suggestions:admin': ['suggestions:read', 'suggestions:create', 'suggestions:update', 'suggestions:delete', 'suggestions:*', 'suggestions:admin'],
+
+    // Configurações
+    'settings': ['settings:read', 'settings:*'],
 };
 
 export const requirePermission = (permission: string) => {

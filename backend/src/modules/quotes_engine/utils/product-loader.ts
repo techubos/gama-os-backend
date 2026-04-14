@@ -1,4 +1,5 @@
 import { prisma } from '../../../config/database.js';
+import { logger } from '../../../config/logger.js';
 
 export class ProductLoader {
     /**
@@ -10,6 +11,10 @@ export class ProductLoader {
 
         const uniqueIds = [...new Set(productIds.filter(id => !!id))];
 
+        if (uniqueIds.length > 1000) {
+            logger.warn(`[ProductLoader] ProductIds(${uniqueIds.length}) exceeds 1000 limit, truncating`, { storeId });
+        }
+
         const products = await (prisma as any).product.findMany({
             where: {
                 id: { in: uniqueIds },
@@ -17,6 +22,10 @@ export class ProductLoader {
             },
             take: 1000
         });
+
+        if (products.length < uniqueIds.length) {
+            logger.warn(`[ProductLoader] Loaded ${products.length}/${uniqueIds.length} products - possible data inconsistency`, { storeId });
+        }
 
         return new Map(products.map((p: any) => [p.id, p]));
     }

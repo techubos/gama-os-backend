@@ -13,10 +13,10 @@ import { logger } from '../config/logger.js';
  * - Operações financeiras: 30 req / minuto por usuário
  * - Relatórios pesados: 5 req / minuto por usuário
  *
- * RESILIENCIA: Rate limiting fail-open (permite requests se Redis cair).
- * Isso evita que Redis seja SPOF - se Redis falhar, requests continuam
- * sendo processados sem rate limiting (melhor disponibilidade).
- * Para HA completo em produção: configurar Redis Sentinel ou Cluster.
+ * RESILIENCIA: Comportamento configurável via env RATE_LIMIT_FAIL_CLOSED:
+ * - false (padrão): fail-open — permite requests se Redis cair (melhor disponibilidade)
+ * - true: fail-closed — bloqueia todas as requests se Redis cair (máxima segurança)
+ * Para HA completo em produção: configurar Redis Sentinel ou Cluster + RATE_LIMIT_FAIL_CLOSED=true
  */
 
 // Circuit breaker state for Redis failures
@@ -73,14 +73,18 @@ const createRedisStore = (prefix: string) => {
 };
 
 // Helper to create store with fallback
+// FAIL_CLOSED env var: se 'true', qualquer failure no Redis bloqueia todas as requests
+// ATENÇÃO: Isso pode derrubar o sistema se Redis ficar fora — use apenas se tiver Redis HA (Sentinel/Cluster)
 const createStore = (prefix: string) => {
+    const failClosed = process.env.RATE_LIMIT_FAIL_CLOSED === 'true';
     return new RedisStore({
         // @ts-ignore - sendCommand signature
         sendCommand: (command: string, ...args: string[]) => {
             return safeRedisCall(
                 () => redis.call(command, ...args) as Promise<number>,
-                // Fail-open: return Infinity hits left = no rate limiting
-                Infinity
+                // Fail-closed: bloqueia todas as requests se Redis cair
+                // Fail-open: Infinity = permite requests sem rate limiting (padrão para disponibilidade)
+                failClosed ? 0 : Infinity
             );
         },
     });

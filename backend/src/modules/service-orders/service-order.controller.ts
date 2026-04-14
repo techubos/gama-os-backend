@@ -29,15 +29,16 @@ export class ServiceOrderController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const order = await ServiceOrderService.create(
                 authReq.storeId!,
-                authReq.user!.sub,
+                authReq.user.sub,
                 req.body
             );
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'OS_CREATED',
                 module: 'os',
                 recordId: order.id,
@@ -65,11 +66,12 @@ export class ServiceOrderController {
     static async update(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
-            const order = await ServiceOrderService.update(authReq.storeId!, req.params.id as string, authReq.user!.sub, req.body);
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const order = await ServiceOrderService.update(authReq.storeId!, req.params.id as string, authReq.user.sub, req.body);
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'OS_UPDATED',
                 module: 'os',
                 recordId: order.id,
@@ -85,16 +87,17 @@ export class ServiceOrderController {
     static async updateStatus(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const order = await ServiceOrderService.updateStatus(
                 authReq.storeId!,
                 req.params.id as string,
-                authReq.user!.sub,
+                authReq.user.sub,
                 req.body
             );
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'OS_STATUS_CHANGED',
                 module: 'os',
                 recordId: order.id,
@@ -112,16 +115,17 @@ export class ServiceOrderController {
     static async addPayment(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const result = await ServiceOrderService.addPayment(
                 authReq.storeId!,
                 req.params.id as string,
-                authReq.user!.sub,
+                authReq.user.sub,
                 req.body
             );
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'OS_PAYMENT_RECEIVED',
                 module: 'os',
                 recordId: result.payment.id,
@@ -194,17 +198,18 @@ export class ServiceOrderController {
     static async updateKanbanStatus(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const result = await ServiceOrderService.updateKanbanStatus(
                 authReq.storeId!,
                 req.params.id as string,
-                authReq.user!.sub,
+                authReq.user.sub,
                 req.body.status,
                 req.body.technicianId
             );
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'OS_KANBAN_MOVED',
                 module: 'os',
                 recordId: result.id,
@@ -246,25 +251,26 @@ export class ServiceOrderController {
     static async calculate(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
-            const result = await ServiceOrderService.calculate(authReq.storeId!, authReq.user!.sub, req.body);
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const result = await ServiceOrderService.calculate(authReq.storeId!, authReq.user.sub, req.body);
             res.json({ success: true, data: result });
         } catch (error) {
             next(error);
         }
     }
 
-    // ✅ PÚBLICO: Retorna OS por token do portal
+    // ✅ PÚBLICO: Retorna OS por token do portal (usa Client.portalToken)
     static async getByPortalToken(req: Request, res: Response, next: NextFunction) {
         try {
-            const { token } = req.query;
-            const osId = req.params.id;
-            
+            const token = req.params.token as string;
+            const osId = req.params.id as string | undefined;
+
             if (!token) {
                 res.status(400).json({ success: false, error: 'Token requerido' });
                 return;
             }
 
-            const result = await ServiceOrderService.getByPortalToken(osId as string, token as string);
+            const result = await ServiceOrderService.getByPortalToken(osId || '', token);
             res.json({ success: true, data: result });
         } catch (error) {
             next(error);

@@ -83,37 +83,40 @@ export class TrialService {
       password,
     } = input;
 
-    // 1. Verificar e-mail único (usa raw query para bypass do tenant guard)
-    // pois durante registro público ainda não há storeId
-    const existingUsers = await prisma.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "User" WHERE email = ${email} LIMIT 1
-    `;
-
-    if (existingUsers.length > 0) {
-      // Generic error message to prevent email enumeration
-      throw new AppError('Erro ao processar cadastro', 409, 'REGISTRATION_ERROR');
-    }
-
-    // 2. Gerar token de confirmação
+    // 1. Gerar token de confirmação
     const confirmationToken = randomUUID();
     const tokenExpiresAt = new Date(Date.now() + TOKEN_EXPIRY_HOURS * 60 * 60 * 1000);
     const trialEndsAt = new Date(Date.now() + TRIAL_DAYS * 24 * 60 * 60 * 1000);
 
-    // 3. Slug único para a loja
+    // 2. Transação atômica (slug + email check DENTRO para evitar race)
     const baseSlug = storeName
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
-    const slug = await this.generateUniqueSlug(baseSlug);
 
-    // 4. Transação atômica
-    const result = await prisma.$transaction(async (tx: typeof prisma) => {
-      // Criar Store
+    let result;
+    try {
+      result = await prisma.$transaction(async (tx: typeof prisma) => {
+        // SECURITY: Slug generation inside transaction — no TOCTOU race
+        const generatedSlug = await this.generateUniqueSlug(baseSlug, tx);
+
+        // SECURITY: Check email inside transaction to prevent race condition
+        const existingUsers = await tx.user.findMany({
+          where: { email },
+          select: { id: true },
+          take: 1,
+        });
+
+        if (existingUsers.length > 0) {
+          throw new AppError('Erro ao processar cadastro', 409, 'REGISTRATION_ERROR');
+        }
+
+        // Criar Store
       const store = await tx.store.create({
         data: {
           name: storeName,
-          slug,
-          plan: PlanType.ESSENCIAL,
+          slug: generatedSlug,
+          planType: PlanType.ESSENCIAL,
           isActive: true,
           utmSource: utmSource || null,
           utmMedium: utmMedium || null,
@@ -136,7 +139,7 @@ export class TrialService {
           email,
           passwordHash,
           role: 'OWNER',
-          permissions: JSON.stringify(TRIAL_PERMISSIONS),
+          permissions: TRIAL_PERMISSIONS,
           isActive: true,
         },
       });
@@ -169,8 +172,14 @@ export class TrialService {
         },
       });
 
-      return { store, trialLead, confirmationToken };
-    });
+      return { store, trialLead, confirmationToken, slug: generatedSlug };
+      });
+    } catch (error: any) {
+      if (error?.code === 'P2002') {
+        throw new AppError('Erro ao processar cadastro', 409, 'REGISTRATION_ERROR');
+      }
+      throw error;
+    }
 
     // 5. Enviar e-mail de confirmação (não bloqueia se falhar)
     try {
@@ -291,8 +300,10 @@ export class TrialService {
       where: { email: normalizedEmail },
     });
 
-    // Não revelar se e-mail existe
+    // Não revelar se e-mail existe — adicionar delay fixo para uniformizar tempo de resposta
     if (!trialLead || trialLead.trialStatus !== TrialStatus.PENDING) {
+      // SECURITY: Delay fixo para prevnir timing attack (enumeração de e-mails via resposta lenta)
+      await new Promise(resolve => setTimeout(resolve, 100));
       return { sent: true };
     }
 
@@ -327,14 +338,16 @@ export class TrialService {
 
   /**
    * Gera slug único verificando no banco.
-   * Usa loop com retry + unique constraint para evitar race conditions.
+   * SECURITY: Accepts optional tx for use inside transactions (avoids TOCTOU race).
    */
-  private static async generateUniqueSlug(base: string): Promise<string> {
+  private static async generateUniqueSlug(base: string, tx?: typeof prisma): Promise<string> {
+    const query = tx ? tx.$queryRaw.bind(tx) : prisma.$queryRaw.bind(prisma);
     let slug = base;
     let counter = 1;
 
     while (counter <= SLUG_MAX_RETRIES) {
-      const existing = await prisma.$queryRaw<{ id: string }[]>`
+      // SECURITY: Query inside transaction uses same connection — no race window
+      const existing = await query<{ id: string }[]>`
         SELECT id FROM "Store" WHERE slug = ${slug} LIMIT 1
       `;
       if (existing.length === 0) return slug;
@@ -342,8 +355,8 @@ export class TrialService {
       counter++;
     }
 
-    // Fallback: timestamp é garantido único
-    logger.warn('[TrialService] Slug collision after max retries, using timestamp fallback');
-    return `${base}-${Date.now()}`;
+    // Final fallback: random suffix
+    logger.warn('[TrialService] Slug collision after max retries, using random fallback');
+    return `${base}-${Math.random().toString(36).substring(2, 8)}`;
   }
 }

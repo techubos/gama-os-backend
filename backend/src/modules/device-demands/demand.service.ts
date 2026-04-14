@@ -1,4 +1,4 @@
-import { prisma } from '../../config/database.js';
+import { prisma, Prisma } from '../../config/database.js';
 import { CreateDemandInput, ListDemandsInput, UpdateDemandInput } from './demand.schemas.js';
 import { NotFoundError } from '../../utils/errors.js';
 
@@ -21,15 +21,18 @@ export class DeviceDemandService {
     }
 
     static async update(storeId: string, id: string, input: UpdateDemandInput) {
-        const exists = await prisma.deviceDemand.findFirst({ where: { id, storeId } });
-        if (!exists) throw new NotFoundError('Demanda');
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Move read inside transaction to prevent TOCTOU race
+            const exists = await tx.deviceDemand.findFirst({ where: { id, storeId } });
+            if (!exists) throw new NotFoundError('Demanda');
 
-        return prisma.deviceDemand.update({
-            where: { id },
-            data: {
-                status: input.status ?? undefined,
-                notes: input.notes ?? undefined,
-            }
+            return tx.deviceDemand.update({
+                where: { id, storeId }, // SECURITY: added storeId to WHERE
+                data: {
+                    status: input.status ?? undefined,
+                    notes: input.notes ?? undefined,
+                }
+            });
         });
     }
 

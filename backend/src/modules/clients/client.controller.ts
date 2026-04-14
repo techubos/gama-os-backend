@@ -37,12 +37,13 @@ export class ClientController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const client = await ClientService.create(authReq.storeId!, req.body);
 
             // Audit
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'CLIENT_CREATED',
                 module: 'clients',
                 recordId: client.id,
@@ -79,7 +80,7 @@ export class ClientController {
             // Audit
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'CLIENT_UPDATED',
                 module: 'clients',
                 recordId: client.id,
@@ -122,14 +123,14 @@ export class ClientController {
             const client = await ClientHealthService.reactivate(
                 authReq.storeId!,
                 clientId,
-                authReq.user!.sub,
+                authReq.user.sub,
                 note
             );
 
             // Audit
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'CLIENT_REACTIVATED',
                 module: 'clients',
                 recordId: client.id,
@@ -162,10 +163,11 @@ export class ClientController {
     static async anonymize(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const { id } = req.params as { id: string };
             const { reason } = req.body;
 
-            if (!reason || typeof reason !== 'string' || reason.length < 10) {
+            if (!reason || typeof reason !== 'string' || reason.trim().length < 10 || reason.length > 1000) {
                 res.status(400).json({
                     success: false,
                     error: { code: 'INVALID_REASON', message: 'LGPD request requires a reason (min 10 characters)' },
@@ -173,7 +175,7 @@ export class ClientController {
                 return;
             }
 
-            await ClientService.anonymize(authReq.storeId!, id, (authReq.user as any).sub, reason);
+            await ClientService.anonymize(authReq.storeId!, id, authReq.user.sub, reason);
 
             res.json({
                 success: true,
@@ -191,9 +193,10 @@ export class ClientController {
     static async exportClientData(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const { id } = req.params as { id: string };
 
-            const data = await ClientService.exportClientData(authReq.storeId!, id, (authReq.user as any).sub);
+            const data = await ClientService.exportClientData(authReq.storeId!, id, authReq.user.sub);
 
             res.json({
                 success: true,

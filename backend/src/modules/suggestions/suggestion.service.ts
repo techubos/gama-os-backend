@@ -1,22 +1,22 @@
 import { prisma } from '../../config/database.js';
 import { AuditService } from '../../services/audit-service.js';
 import { AppError } from '../../utils/errors.js';
-import { SuggestionStatus } from '@prisma/client';
+import { SuggestionStatus, Prisma } from '@prisma/client';
 
 export class SuggestionService {
   /**
    * List suggestions with multi-tenant filtering and pagination.
    */
-  static async list(storeId: string, filters: { 
-    page?: number; 
-    limit?: number; 
-    status?: SuggestionStatus; 
+  static async list(storeId: string, filters: {
+    page?: number;
+    limit?: number;
+    status?: SuggestionStatus;
     category?: string;
     sortBy?: 'recentes' | 'mais_votadas';
     search?: string;
   }) {
     const page = filters.page || 1;
-    const limit = filters.limit || 20;
+    const limit = Math.min(filters.limit || 20, 100); // SECURITY: cap at 100 to prevent DoS
     const skip = (page - 1) * limit;
 
     const where: any = { 
@@ -116,16 +116,17 @@ export class SuggestionService {
     timeSaved?: string;
   }) {
     // 1. Spam Protection: 5 per hour, 20 per day
+    // SECURITY: Added storeId to prevent cross-tenant spam bypass
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
     const [hourCount, dayCount] = await Promise.all([
       prisma.suggestion.count({
-        where: { authorId: userId, createdAt: { gte: oneHourAgo } }
+        where: { storeId, authorId: userId, createdAt: { gte: oneHourAgo } } // SECURITY: storeId
       }),
       prisma.suggestion.count({
-        where: { authorId: userId, createdAt: { gte: todayStart } }
+        where: { storeId, authorId: userId, createdAt: { gte: todayStart } } // SECURITY: storeId
       })
     ]);
 
@@ -166,21 +167,20 @@ export class SuggestionService {
 
   /**
    * Vote for a suggestion with unique protection and atomic count.
-   * FIX: Moved vote check inside transaction to prevent TOCTOU race condition.
+   * SECURITY: Entire operation inside transaction to prevent TOCTOU race.
    */
   static async vote(storeId: string, userId: string, suggestionId: string) {
-    // Verify existence and multi-tenant
-    const suggestion = await prisma.suggestion.findFirst({
-      where: { id: suggestionId, storeId }
-    });
+    return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // SECURITY: Read inside transaction to prevent TOCTOU race
+      const suggestion = await tx.suggestion.findFirst({
+        where: { id: suggestionId, storeId }
+      });
 
-    if (!suggestion) {
-      throw new AppError('Sugestão não encontrada ou não pertence a esta unidade.', 404);
-    }
+      if (!suggestion) {
+        throw new AppError('Sugestão não encontrada ou não pertence a esta unidade.', 404);
+      }
 
-    // Perform vote toggle inside transaction to prevent TOCTOU race
-    return await prisma.$transaction(async (tx) => {
-      // Check if already voted - now inside transaction
+      // Check if already voted
       const existingVote = await tx.suggestionVote.findUnique({
         where: {
           suggestionId_userId: { suggestionId, userId }
@@ -231,7 +231,7 @@ export class SuggestionService {
         });
 
         return { voted: true };
-      } catch (e) {
+      } catch (e: any) {
         // P2002 = unique constraint violation (race condition on create)
         if (e.code === 'P2002') {
           return { voted: true, alreadyVoted: true };
@@ -243,24 +243,27 @@ export class SuggestionService {
 
   /**
    * Add a comment to a suggestion.
+   * SECURITY: Entire operation in transaction to prevent TOCTOU race.
    */
   static async addComment(storeId: string, userId: string, suggestionId: string, content: string) {
-    const suggestion = await prisma.suggestion.findFirst({
-      where: { id: suggestionId, storeId }
-    });
+    const comment = await prisma.$transaction(async (tx: typeof prisma) => {
+      // SECURITY: Read inside transaction to prevent TOCTOU
+      const suggestion = await tx.suggestion.findFirst({
+        where: { id: suggestionId, storeId }
+      });
+      if (!suggestion) throw new AppError('Sugestão não encontrada.', 404);
 
-    if (!suggestion) throw new AppError('Sugestão não encontrada.', 404);
-
-    const comment = await prisma.suggestionComment.create({
-      data: {
-        storeId,
-        suggestionId,
-        authorId: userId,
-        content
-      },
-      include: {
-        author: { select: { name: true } }
-      }
+      return tx.suggestionComment.create({
+        data: {
+          storeId,
+          suggestionId,
+          authorId: userId,
+          content
+        },
+        include: {
+          author: { select: { name: true } }
+        }
+      });
     });
 
     await AuditService.log({
@@ -278,18 +281,20 @@ export class SuggestionService {
 
   /**
    * Update suggestion status (Admin Only).
+   * SECURITY: Entire operation in transaction to prevent TOCTOU race.
    */
   static async updateStatus(storeId: string, userId: string, suggestionId: string, status: SuggestionStatus) {
-    const suggestion = await prisma.suggestion.findFirst({
-      where: { id: suggestionId, storeId }
-    });
+    const updated = await prisma.$transaction(async (tx: typeof prisma) => {
+      // SECURITY: Read inside transaction to prevent TOCTOU
+      const suggestion = await tx.suggestion.findFirst({
+        where: { id: suggestionId, storeId }
+      });
+      if (!suggestion) throw new AppError('Sugestão não encontrada.', 404);
 
-    if (!suggestion) throw new AppError('Sugestão não encontrada.', 404);
-
-    // SECURITY FIX: Update com storeId para garantir ownership
-    const updated = await prisma.suggestion.update({
-      where: { id: suggestionId, storeId },  // ✅ storeId impede modificação cross-tenant
-      data: { status }
+      return tx.suggestion.update({
+        where: { id: suggestionId, storeId },
+        data: { status }
+      });
     });
 
     await AuditService.log({
@@ -299,7 +304,7 @@ export class SuggestionService {
       action: 'SUGGESTION_STATUS_CHANGED',
       recordId: suggestionId,
       recordType: 'Suggestion',
-      previousData: { status: suggestion.status },
+      previousData: { status: updated.status },
       newData: { status: updated.status },
       riskLevel: 'MEDIUM'
     });

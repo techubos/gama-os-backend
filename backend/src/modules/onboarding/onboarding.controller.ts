@@ -65,30 +65,31 @@ export class OnboardingController {
         throw new AppError('Step inválido', 400, 'INVALID_STEP');
       }
 
-      // Busca dados existentes e faz merge
-      const store = await prisma.store.findUnique({
-        where: { id: storeId },
-        select: { onboardingData: true, onboardingStep: true },
-      });
+      // SECURITY: Entire operation in transaction to prevent TOCTOU race
+      const updated = await prisma.$transaction(async (tx: typeof prisma) => {
+        const store = await tx.store.findUnique({
+          where: { id: storeId },
+          select: { onboardingData: true, onboardingStep: true },
+        });
 
-      const existingData = (store?.onboardingData as Record<string, unknown>) || {};
-      const stepKey = `step${step}`;
-      const updatedData = {
-        ...existingData,
-        [stepKey]: data,
-      };
+        const existingData = (store?.onboardingData as Record<string, unknown>) || {};
+        const stepKey = `step${step}`;
+        const updatedData = {
+          ...existingData,
+          [stepKey]: data,
+        };
 
-      // Atualiza store com novo step (não volta atrás)
-      const updated = await prisma.store.update({
-        where: { id: storeId },
-        data: {
-          onboardingStep: step,
-          onboardingData: updatedData as any,
-        },
-        select: {
-          onboardingStep: true,
-          onboardingCompleted: true,
-        },
+        return tx.store.update({
+          where: { id: storeId },
+          data: {
+            onboardingStep: step,
+            onboardingData: updatedData as any,
+          },
+          select: {
+            onboardingStep: true,
+            onboardingCompleted: true,
+          },
+        });
       });
 
       res.json({
@@ -106,22 +107,25 @@ export class OnboardingController {
   /**
    * POST /api/onboarding/complete
    * Marca onboarding como completo
+   * SECURITY: Wrapped in transaction for atomic update
    */
   static async complete(req: Request, res: Response, next: NextFunction) {
     try {
       const authReq = req as AuthenticatedRequest;
       const storeId = authReq.storeId;
 
-      const updated = await prisma.store.update({
-        where: { id: storeId },
-        data: {
-          onboardingStep: 6,
-          onboardingCompleted: true,
-        },
-        select: {
-          onboardingStep: true,
-          onboardingCompleted: true,
-        },
+      const updated = await prisma.$transaction(async (tx: typeof prisma) => {
+        return tx.store.update({
+          where: { id: storeId },
+          data: {
+            onboardingStep: 6,
+            onboardingCompleted: true,
+          },
+          select: {
+            onboardingStep: true,
+            onboardingCompleted: true,
+          },
+        });
       });
 
       res.json({
@@ -151,24 +155,26 @@ export class OnboardingController {
         throw new AppError('currentStep é obrigatório', 400, 'INVALID_REQUEST');
       }
 
-      // Salva como skipped
-      const store = await prisma.store.findUnique({
-        where: { id: storeId },
-        select: { onboardingData: true },
-      });
+      // SECURITY: Entire operation in transaction to prevent TOCTOU race
+      await prisma.$transaction(async (tx: typeof prisma) => {
+        const store = await tx.store.findUnique({
+          where: { id: storeId },
+          select: { onboardingData: true },
+        });
 
-      const existingData = (store?.onboardingData as Record<string, unknown>) || {};
-      const updatedData = {
-        ...existingData,
-        [`step${currentStep}_skipped`]: true,
-      };
+        const existingData = (store?.onboardingData as Record<string, unknown>) || {};
+        const updatedData = {
+          ...existingData,
+          [`step${currentStep}_skipped`]: true,
+        };
 
-      await prisma.store.update({
-        where: { id: storeId },
-        data: {
-          onboardingStep: currentStep + 1,
-          onboardingData: updatedData as any,
-        },
+        await tx.store.update({
+          where: { id: storeId },
+          data: {
+            onboardingStep: Math.min(currentStep + 1, 6), // SECURITY: cap at max step (6)
+            onboardingData: updatedData as any,
+          },
+        });
       });
 
       res.json({

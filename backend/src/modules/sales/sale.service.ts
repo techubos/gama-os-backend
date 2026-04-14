@@ -2,7 +2,7 @@ import { prisma } from '../../config/database.js';
 import { logger } from '../../config/logger.js';
 import { PeriodService } from '../finances/period.service.js';
 import { NotFoundError, AppError } from '../../utils/errors.js';
-import { CreateSaleInput, ListSalesInput, CalculateSaleInput } from './sale.schemas.js';
+import { CreateSaleInput, ListSalesInput, CalculateSaleInput, ExportSalesInput } from './sale.schemas.js';
 import { CardMachineService } from '../card-machines/card-machine.service.js';
 import { FinancialEngine } from '../../services/financial-engine.js';
 import { CommissionEngine } from '../../services/commission-engine.js';
@@ -61,6 +61,9 @@ export class SaleService {
             }
 
             const productIds = input.items.filter(i => !i.productId.startsWith('custom-')).map(i => i.productId);
+            if (productIds.length > 100) {
+                throw new AppError('Máximo de 100 produtos únicos por transação', 400, 'TOO_MANY_PRODUCTS');
+            }
             const products = await prisma.product.findMany({
                 where: { id: { in: productIds }, storeId },
                 take: 100
@@ -136,6 +139,10 @@ export class SaleService {
 
             // Descontar valor de Troca (Trade-in)
             if (input.tradeIn) {
+                // CRITICAL: Validate tradeIn value cannot be negative
+                if (typeof input.tradeIn.value !== 'number' || input.tradeIn.value < 0) {
+                    throw new AppError(`tradeIn.value inválido: ${input.tradeIn?.value}. Deve ser >= 0.`, 400);
+                }
                 totalToPay -= input.tradeIn.value;
             }
 
@@ -524,26 +531,18 @@ export class SaleService {
         const todayUTC = startOfDayUTC();
         const tomorrowUTC = new Date(todayUTC.getTime() + 24 * 60 * 60 * 1000);
 
-        const [agg, count] = await Promise.all([
-            prisma.sale.aggregate({
-                where: {
-                    storeId,
-                    status: 'COMPLETED',
-                    createdAt: { gte: todayUTC, lt: tomorrowUTC },
-                },
-                _sum: { netAmount: true },
-                _count: true,
-            }),
-            prisma.sale.count({
-                where: {
-                    storeId,
-                    status: 'COMPLETED',
-                    createdAt: { gte: todayUTC, lt: tomorrowUTC },
-                },
-            }),
-        ]);
+        const agg = await prisma.sale.aggregate({
+            where: {
+                storeId,
+                status: 'COMPLETED',
+                createdAt: { gte: todayUTC, lt: tomorrowUTC },
+            },
+            _sum: { netAmount: true },
+            _count: true,
+        });
 
         const total = agg._sum.netAmount ?? 0;
+        const count = agg._count;
         const ticketMedio = count > 0 ? Math.round(total / count) : 0;
 
         return { count, total, ticketMedio };
@@ -624,8 +623,10 @@ export class SaleService {
         };
     }
 
-    static async exportList(storeId: string, input: any) {
-        const { startDate, endDate, status, sellerId, type, search, sortBy, sortOrder, paymentMethod, ids, limit, minAmount, maxAmount } = input;
+    static async exportList(storeId: string, input: ExportSalesInput) {
+        const { startDate, endDate, status, sellerId, type, search, sortBy, sortOrder, paymentMethod, ids, limit, minAmount, maxAmount, page } = input;
+        const effectiveLimit = Math.min(limit || 200, 500);
+        const skip = ((page || 1) - 1) * effectiveLimit;
 
         const where: Prisma.SaleWhereInput = { storeId };
 
@@ -663,7 +664,8 @@ export class SaleService {
             const paymentSales = await prisma.financialTransaction.findMany({
                 where: { storeId, saleId: { not: null }, paymentMethod },
                 select: { saleId: true },
-                distinct: ['saleId']
+                distinct: ['saleId'],
+                take: 1000, // SECURITY: hard limit to prevent unbounded result set
             });
             const saleIds = paymentSales.map((p: { saleId: string | null }) => p.saleId!).filter(Boolean);
             where.id = { in: saleIds };
@@ -683,7 +685,8 @@ export class SaleService {
 
         return prisma.sale.findMany({
             where,
-            take: limit || 200,
+            skip,
+            take: effectiveLimit,
             orderBy: { [sortBy || 'createdAt']: sortOrder || 'desc' },
             include: {
                 client: { select: { id: true, name: true, cpfCnpj: true } }
@@ -692,6 +695,7 @@ export class SaleService {
     }
 
     static async getById(storeId: string, saleId: string) {
+        // PERFORMANCE FIX: Fetch sale first, then parallelize all dependent queries
         const sale = await prisma.sale.findFirst({
             where: { id: saleId, storeId },
             include: {
@@ -703,33 +707,36 @@ export class SaleService {
 
         if (!sale) throw new NotFoundError('Venda');
 
+        // PERFORMANCE FIX: Run deviceUnit, payments, and tradeIn queries in PARALLEL
         const items = (sale.items as any[]) || [];
         const deviceItem = items.find((item: any) => item.deviceUnitId);
-        const deviceUnit = deviceItem?.deviceUnitId
-            ? await prisma.deviceUnit.findFirst({ where: { id: deviceItem.deviceUnitId, storeId } })
-            : null;
 
-        const payments = await prisma.financialTransaction.findMany({
-            where: { storeId, saleId: sale.id },
-            orderBy: { createdAt: 'asc' },
-            select: {
-                id: true,
-                paymentMethod: true,
-                amount: true,
-                feeAmount: true,
-                grossAmount: true,
-                createdAt: true,
-            }
-        });
+        const [deviceUnit, payments, tradeIn] = await Promise.all([
+            deviceItem?.deviceUnitId
+                ? prisma.deviceUnit.findFirst({ where: { id: deviceItem.deviceUnitId, storeId } })
+                : Promise.resolve(null),
+            prisma.financialTransaction.findMany({
+                where: { storeId, saleId: sale.id },
+                orderBy: { createdAt: 'asc' },
+                take: 500, // SECURITY: hard limit per sale (reasonable max for payment history)
+                select: {
+                    id: true,
+                    paymentMethod: true,
+                    amount: true,
+                    feeAmount: true,
+                    grossAmount: true,
+                    createdAt: true,
+                }
+            }),
+            prisma.deviceTradeIn.findFirst({
+                where: { storeId, saleId: sale.id },
+                include: { deviceUnit: true }
+            }),
+        ]);
 
         const totalFees = payments.reduce((sum: number, p: typeof payments[number]) => sum + Number(p.feeAmount || 0), 0);
         const profit = Number(sale.netAmount || 0) - Number(sale.costAmount || 0);
         const marginPct = sale.netAmount ? Math.round((profit / Number(sale.netAmount)) * 100) : 0;
-
-        const tradeIn = await prisma.deviceTradeIn.findFirst({
-            where: { storeId, saleId: sale.id },
-            include: { deviceUnit: true }
-        });
 
         return {
             ...sale,

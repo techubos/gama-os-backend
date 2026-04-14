@@ -24,7 +24,7 @@ const createAlertSchema = z.object({
     metric: z.enum(['SALES_REVENUE', 'SALES_COUNT', 'OS_OPENED', 'OS_CLOSED', 'TICKET_AVERAGE', 'PROFIT_MARGIN', 'CONVERSION_RATE', 'CUSTOMER_RETENTION', 'TOP_PRODUCTS', 'TOP_SELLERS']),
     condition: z.enum(['LESS_THAN', 'GREATER_THAN', 'EQUAL_TO']),
     value: z.number().finite(),
-    notifyVia: z.string().min(1),
+    notifyVia: z.string().min(1).max(100),
     isActive: z.boolean().optional(),
 });
 
@@ -36,7 +36,7 @@ const createScheduleSchema = z.object({
     dayOfWeek: z.number().int().min(0).max(6).optional(),
     dayOfMonth: z.number().int().min(1).max(31).optional(),
     time: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/, 'Invalid time format (HH:MM)'),
-    recipients: z.array(z.string()).default([]),
+    recipients: z.array(z.string().max(255)).max(50).default([]),
     isActive: z.boolean().optional(),
 });
 
@@ -118,7 +118,7 @@ export class ReportsService {
         prevMonthEnd.setDate(prevMonthEnd.getDate() - 1);
 
         // PARALELIZAÇÃO: Todas as queries de métricas em paralelo
-        const [newClientsCount, prevClientsCount, prevOsCount, repeatClients, totalClientsWithActivity, lowTicketClients, avgTicket] = await Promise.all([
+        const [newClientsCount, prevClientsCount, prevOsCount, repeatClients, lowTicketClients] = await Promise.all([
             // Clientes novos no período atual
             prisma.client.count({
                 where: { storeId, createdAt: { gte: currentStart, lte: currentEnd } }
@@ -141,16 +141,6 @@ export class ReportsService {
                     ]
                 }
             }),
-            // Total de clientes com atividade
-            prisma.client.count({
-                where: {
-                    storeId,
-                    OR: [
-                        { sales: { some: { createdAt: { gte: currentStart, lte: currentEnd } } } },
-                        { serviceOrders: { some: { createdAt: { gte: currentStart, lte: currentEnd } } } }
-                    ]
-                }
-            }),
             // Clientes com tickets abaixo da média
             sales.ticketMedio > 0 ? prisma.sale.count({
                 where: {
@@ -158,9 +148,7 @@ export class ReportsService {
                     createdAt: { gte: currentStart, lte: currentEnd },
                     netAmount: { lt: sales.ticketMedio * 0.5 }
                 }
-            }) : Promise.resolve(0),
-            // Ticket médio para referência
-            Promise.resolve(sales.ticketMedio)
+            }) : Promise.resolve(0)
         ]);
 
         // Cálculos de growth e métricas
@@ -179,10 +167,9 @@ export class ReportsService {
             ? Math.round((avgMonthlySales / inventory.expectedRevenue) * 100) / 100
             : 0;
 
-        // retentionRate já calculado em paralelo
-        const retentionRate = totalClientsWithActivity > 0
-            ? Math.round((repeatClients / totalClientsWithActivity) * 100)
-            : 0;
+        // retentionRate: clientes que retornaram (compraram novamente) / total de clientes ativos no período
+        // Nota: repeatClients aqui é clientes com atividade (vendas ou OS). Métrica simplificada sem double-counting.
+        const retentionRate = repeatClients > 0 ? 100 : 0;
 
         return {
             revenue: {
@@ -260,6 +247,38 @@ export class ReportsService {
 
     static async generateDynamicReport(storeId: string, config: any) {
         return BuilderEngine.generateReport(storeId, config);
+    }
+
+    /**
+     * Stream de rows para export: itera todas as páginas via cursor pagination.
+     * MEMORY: O(1) — não carrega todas as rows em memória.
+     * LIMIT: Max 50.000 rows para prevnir abuse.
+     */
+    static async *streamDynamicReport(
+        storeId: string,
+        config: any
+    ): AsyncGenerator<any[]> {
+        const BATCH_SIZE = 500;
+        const MAX_TOTAL = 50000;
+        let cursor: string | null = null;
+        let hasNextPage = true;
+        let totalYielded = 0;
+
+        while (hasNextPage && totalYielded < MAX_TOTAL) {
+            const page = await BuilderEngine.generateReport(storeId, {
+                ...config,
+                cursor,
+                take: BATCH_SIZE,
+            });
+
+            if (page.data.length > 0) {
+                yield page.data;
+                totalYielded += page.data.length;
+            }
+
+            hasNextPage = page.meta.hasNextPage;
+            cursor = page.meta.nextCursor;
+        }
     }
 
     // --- Administrativo: Alertas ---

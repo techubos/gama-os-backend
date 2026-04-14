@@ -72,7 +72,8 @@ export const createTrialSchema = z.object({
   technicianCount: z
     .string()
     .optional()
-    .transform((v) => (v ? parseInt(v, 10) : undefined)),
+    .transform((v) => (v ? parseInt(v, 10) : undefined))
+    .pipe(z.number().int().min(1, 'Deve ser pelo menos 1 técnico').max(10000, 'Máximo de 10000 técnicos')),
 
   couponCode: z
     .string()

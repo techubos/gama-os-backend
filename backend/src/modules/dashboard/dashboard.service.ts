@@ -23,9 +23,9 @@ export class DashboardService {
             orderBy: { date: 'desc' }
         });
 
-        // 3. Buscar métricas do dia atual (que ainda não entraram no snapshot)
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+        // 3. Buscar métricas do dia atual (que ainda não entraram no snapshot) — UTC
+        const now = new Date();
+        const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
 
         const currentDayMetric = await prisma.storeDailyMetric.findUnique({
             where: {
@@ -37,10 +37,8 @@ export class DashboardService {
         });
 
         // 4. Buscar novos clientes (não costuma estar no snapshot/metrics diário de forma agregada se for um valor total)
-        // Mas o dashboard pede "novos clientes", então pegamos do dia/mês atual
-        const startOfMonth = new Date();
-        startOfMonth.setDate(1);
-        startOfMonth.setHours(0, 0, 0, 0);
+        // Mas o dashboard pede "novos clientes", então pegamos do dia/mês atual — UTC
+        const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 
         const newClientsCount = await prisma.client.count({
             where: {

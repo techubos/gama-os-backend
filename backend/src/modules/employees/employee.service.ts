@@ -4,7 +4,7 @@ import { prisma } from '../../config/database.js';
 import { logger } from '../../config/logger.js';
 import { AuditService } from '../../services/audit-service.js';
 import { AppError, NotFoundError, ConflictError } from '../../utils/errors.js';
-import { CreateEmployeeInput, UpdateEmployeeInput } from './employee.schemas.js';
+import { CreateEmployeeInput, UpdateEmployeeInput, CommissionRuleInput } from './employee.schemas.js';
 import { env } from '../../config/env.js';
 import { Decimal } from '@prisma/client/runtime/library';
 import { cacheService } from '../../services/cache.service.js';
@@ -56,8 +56,22 @@ export class EmployeeService {
     static async getById(storeId: string, id: string) {
         return await prisma.user.findFirst({
             where: { id, storeId },
-            include: {
-                commissionRules: true
+            select: {
+                id: true,
+                name: true,
+                email: true,
+                role: true,
+                permissions: true,
+                cpf: true,
+                phone: true,
+                hiringDate: true,
+                photo: true,
+                baseSalary: true,
+                isActive: true,
+                maxDiscount: true,
+                commissionRules: true,
+                createdAt: true,
+                updatedAt: true,
             }
         });
     }
@@ -71,6 +85,7 @@ export class EmployeeService {
         const { password, commissionRules, ...userData } = input;
 
         // ✅ ATOMIC: Verificar e-mail e criar dentro da mesma transação
+        // SECURITY: storeId é extraído do JWT (não de input do usuário) — defesa em profundidade
         const employee = await prisma.$transaction(async (tx: typeof prisma) => {
             // Verificar duplicata por e-mail dentro da loja
             const existing = await tx.user.findUnique({
@@ -90,9 +105,13 @@ export class EmployeeService {
                 data: {
                     ...userData,
                     passwordHash,
+                    role: 'SELLER', // SECURITY: Always default to SELLER — never from client payload
+                    permissions: [], // SECURITY: No permissions by default — admin assigns later
                     isActive: true,
                     store: { connect: { id: storeId } },
-                    baseSalary: userData.baseSalary ? Math.round(Number(userData.baseSalary) * 100) : undefined,
+                    baseSalary: userData.baseSalary !== undefined && userData.baseSalary !== null
+                        ? Math.round(Number(userData.baseSalary) * 100)
+                        : undefined,
                     hiringDate: userData.hiringDate ? new Date(userData.hiringDate) : undefined,
                 } as any,
             });
@@ -130,28 +149,31 @@ export class EmployeeService {
         return employee;
     }
 
-    static async update(storeId: string, id: string, input: any, operatorId: string) {
-        const previousData = await prisma.user.findFirst({
-            where: { id, storeId },
-            include: { commissionRules: true },
-        });
-        if (!previousData) throw new NotFoundError('Employee');
+    static async update(storeId: string, id: string, input: UpdateEmployeeInput, operatorId: string) {
+        const employee = await prisma.$transaction(async (tx: typeof prisma) => {
+            // SECURITY: Move read inside transaction to prevent TOCTOU race
+            const previousData = await tx.user.findFirst({
+                where: { id, storeId },
+                include: { commissionRules: true },
+            });
+            if (!previousData) throw new NotFoundError('Employee');
 
-        const { password, commissionRules, ...userData } = input;
-
-        const employee = await prisma.$transaction(async (tx: any) => {
-            const updateData: any = { ...userData };
+            const { password, commissionRules, ...userData } = input;
+            const updateData: Prisma.UserUpdateInput = { ...userData };
 
             // Force role/permissions to remain unchanged - prevent privilege escalation
-            delete updateData.role;
-            delete updateData.permissions;
+            delete (updateData as any).role;
+            delete (updateData as any).permissions;
 
             if (password) {
                 updateData.passwordHash = await bcrypt.hash(password, env.BCRYPT_ROUNDS || 10);
             }
 
-            if (userData.baseSalary !== undefined) {
-                updateData.baseSalary = userData.baseSalary ? Math.round(Number(userData.baseSalary) * 100) : null;
+            // CRÍTICO: baseSalary = 0 é válido mas é falsy — usar check explícito
+            if (userData.baseSalary !== undefined && userData.baseSalary !== null) {
+                updateData.baseSalary = Math.round(Number(userData.baseSalary) * 100);
+            } else if (userData.baseSalary === null) {
+                updateData.baseSalary = null;
             }
 
             if (userData.hiringDate) {
@@ -164,9 +186,9 @@ export class EmployeeService {
             });
 
             if (commissionRules !== undefined) {
-                const rulesToKeep = (commissionRules as any[])
-                    .filter((r: any) => r.id)
-                    .map((r: any) => r.id);
+                const rulesToKeep = (commissionRules as CommissionRuleInput[])
+                    .filter((r) => r.id)
+                    .map((r) => r.id);
 
                 await tx.commissionRule.deleteMany({
                     where: {
@@ -176,94 +198,109 @@ export class EmployeeService {
                     },
                 });
 
-                for (const rule of commissionRules as any[]) {
-                    if (rule.id) {
-                        await tx.commissionRule.update({
-                            where: { id: rule.id, storeId },
-                            data: {
-                                module: rule.module,
-                                type: rule.type,
-                                base: rule.base,
-                                value: rule.type === 'FIXED' ? new Prisma.Decimal(Number(rule.value) * 100) : new Prisma.Decimal(rule.value),
-                                isActive: rule.isActive ?? true,
-                            },
-                        });
-                    } else {
-                        await tx.commissionRule.create({
-                            data: {
-                                storeId,
-                                userId: id,
-                                module: rule.module,
-                                type: rule.type,
-                                base: rule.base,
-                                value: rule.type === 'FIXED' ? new Prisma.Decimal(Number(rule.value) * 100) : new Prisma.Decimal(rule.value),
-                                isActive: rule.isActive ?? true,
-                            },
-                        });
-                    }
-                }
+                // PERFORMANCE FIX: Batch update/create rules in parallel instead of sequential loop
+                const updateRules = (commissionRules as CommissionRuleInput[])
+                    .filter(r => r.id)
+                    .map(rule => tx.commissionRule.update({
+                        where: { id: rule.id, storeId },
+                        data: {
+                            module: rule.module,
+                            type: rule.type,
+                            base: rule.base,
+                            value: rule.type === 'FIXED' ? new Prisma.Decimal(Number(rule.value) * 100) : new Prisma.Decimal(rule.value),
+                            isActive: rule.isActive ?? true,
+                        },
+                    }));
+                const createRules = (commissionRules as CommissionRuleInput[])
+                    .filter(r => !r.id)
+                    .map(rule => tx.commissionRule.create({
+                        data: {
+                            storeId,
+                            userId: id,
+                            module: rule.module,
+                            type: rule.type,
+                            base: rule.base,
+                            value: rule.type === 'FIXED' ? new Prisma.Decimal(Number(rule.value) * 100) : new Prisma.Decimal(rule.value),
+                            isActive: rule.isActive ?? true,
+                        },
+                    }));
+                await Promise.all([...updateRules, ...createRules]);
             }
 
-            return user;
+            return { user, previousData };
         });
 
+        // Audit log after transaction commits
         await AuditService.log({
             storeId,
             userId: operatorId,
             action: 'UPDATE_EMPLOYEE',
             module: 'employees',
             recordId: id,
-            previousData,
+            previousData: employee.previousData,
             newData: input,
         });
 
-        return employee;
+        return employee.user;
     }
 
-    static async getCommissionRules(storeId: string, employeeId?: string) {
-        return await prisma.commissionRule.findMany({
-            where: {
-                storeId,
-                isActive: true,
-                OR: [
-                    { userId: employeeId },
-                    { userId: null }
-                ]
-            },
-            take: 100
-        });
-    }
-
-    static async updateCommissionRule(storeId: string, ruleId: string, data: any, operatorId: string) {
-        const previousData = await prisma.commissionRule.findFirst({ where: { id: ruleId, storeId } });
-
-        const rule = await prisma.commissionRule.update({
-            where: { id: ruleId, storeId },
-            data: {
-                ...data,
-                value: data.value ? new Decimal(data.value) : undefined
-            }
-        });
-
-        await AuditService.log({
+    static async getCommissionRules(storeId: string, employeeId?: string | null) {
+        const where: Prisma.CommissionRuleWhereInput = {
             storeId,
-            userId: operatorId,
-            action: 'UPDATE_COMMISSION_RULE',
-            module: 'commissions',
-            recordId: ruleId,
-            previousData,
-            newData: data
+            isActive: true,
+        };
+        if (employeeId) {
+            where.OR = [
+                { userId: employeeId },
+                { userId: null }
+            ];
+        }
+        return prisma.commissionRule.findMany({
+            where,
+            take: 100,
         });
-
-        return rule;
     }
 
-    static async createCommissionRule(storeId: string, data: any, operatorId: string) {
+    static async updateCommissionRule(storeId: string, ruleId: string, data: CommissionRuleInput, operatorId: string) {
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const previousData = await tx.commissionRule.findFirst({ where: { id: ruleId, storeId } });
+            if (!previousData) throw new NotFoundError('CommissionRule');
+
+            const rule = await tx.commissionRule.update({
+                where: { id: ruleId, storeId },
+                data: {
+                    module: data.module,
+                    type: data.type,
+                    base: data.base,
+                    value: data.value !== undefined ? new Decimal(data.value) : undefined,
+                    isActive: data.isActive,
+                }
+            });
+
+            await AuditService.log({
+                storeId,
+                userId: operatorId,
+                action: 'UPDATE_COMMISSION_RULE',
+                module: 'commissions',
+                recordId: ruleId,
+                previousData,
+                newData: data
+            });
+
+            return rule;
+        });
+    }
+
+    static async createCommissionRule(storeId: string, data: CommissionRuleInput, operatorId: string) {
         const rule = await prisma.commissionRule.create({
             data: {
-                ...data,
                 storeId,
-                value: new Decimal(data.value)
+                module: data.module,
+                type: data.type,
+                base: data.base,
+                value: new Decimal(data.value),
+                isActive: data.isActive ?? true,
             }
         });
 
@@ -280,8 +317,9 @@ export class EmployeeService {
     }
 
     static async getCommissions(storeId: string, employeeId: string, month: string) {
-        const startOfMonth = new Date(`${month}-01T00:00:00.000Z`);
-        const endOfMonth = new Date(startOfMonth.getFullYear(), startOfMonth.getMonth() + 1, 0, 23, 59, 59, 999);
+        const [year, mon] = month.split('-').map(Number);
+        const startOfMonth = new Date(Date.UTC(year, mon - 1, 1, 0, 0, 0, 0));
+        const endOfMonth = new Date(Date.UTC(year, mon, 0, 23, 59, 59, 999));
 
         const { GoalService } = await import('../goals/goal.service.js');
 
@@ -327,20 +365,60 @@ export class EmployeeService {
         return { stats, history: statement, metaProgress };
     }
 
-    static async getLogs(storeId: string, limit: number = 20) {
-        return await prisma.auditLog.findMany({
-            where: { storeId },
-            include: {
-                user: { select: { name: true } }
+    static async getLogs(
+        storeId: string,
+        options: {
+            page?: number;
+            limit?: number;
+            action?: string;
+            startDate?: string;
+            endDate?: string;
+        } = {}
+    ) {
+        const page = Math.max(1, options.page || 1);
+        const limit = Math.min(100, Math.max(1, options.limit || 50));
+        const skip = (page - 1) * limit;
+
+        const where: Prisma.AuditLogWhereInput = { storeId };
+
+        if (options.action) {
+            where.action = { contains: options.action, mode: 'insensitive' };
+        }
+
+        if (options.startDate || options.endDate) {
+            where.createdAt = {};
+            if (options.startDate) where.createdAt.gte = new Date(options.startDate);
+            if (options.endDate) where.createdAt.lte = new Date(options.endDate);
+        }
+
+        const [logs, total] = await Promise.all([
+            prisma.auditLog.findMany({
+                where,
+                include: {
+                    user: { select: { name: true } }
+                },
+                skip,
+                take: limit,
+                orderBy: { createdAt: 'desc' }
+            }),
+            prisma.auditLog.count({ where }),
+        ]);
+
+        return {
+            logs,
+            pagination: {
+                page,
+                limit,
+                total,
+                totalPages: Math.ceil(total / limit),
             },
-            take: limit,
-            orderBy: { createdAt: 'desc' }
-        });
+        };
     }
 
     static async getClosingData(storeId: string, month: string) {
-        const startOfMonth = new Date(`${month}-01T00:00:00.000Z`);
-        const endOfMonth = new Date(startOfMonth.getFullYear(), startOfMonth.getMonth() + 1, 0, 23, 59, 59, 999);
+        const [year, mon] = month.split('-').map(Number);
+        const startOfMonth = new Date(Date.UTC(year, mon - 1, 1, 0, 0, 0, 0));
+        const endOfMonth = new Date(Date.UTC(year, mon, 0, 23, 59, 59, 999));
 
         const employees = await prisma.user.findMany({
             where: { storeId, isActive: true },

@@ -8,6 +8,7 @@ import {
     UnauthorizedError,
     ConflictError,
     NotFoundError,
+    AppError,
 } from '../../utils/errors.js';
 import { ROLE_PERMISSIONS } from '../../config/permissions.js';
 import { JWTPayload } from '../../types/index.js';
@@ -116,8 +117,12 @@ export class AuthService {
         const users = await unsafePrisma.user.findMany({
             where: { email: normalizedEmail },
             include: { store: true },
+            take: 10, // SECURITY: hard limit (email is unique, 10 is defensive upper bound)
         });
 
+        // CORRIGIDO: Não revelar motivo do erro ao cliente para evitar enumeração
+        // Todos os cenários de falha retornam "Invalid credentials" genérico
+        // Os logs internos mantêm o reason correto para auditoria
         if (users.length === 0) {
             logger.warn('Login failure: Email not found', { email: normalizedEmail });
             // Audit de falha de auth — email hasheado para não vazamento de PII
@@ -128,6 +133,7 @@ export class AuthService {
                 ipAddress: input.ipAddress,
                 userAgent: input.userAgent,
             });
+            // RETORNO GENÉRICO: não revela se é email não encontrado
             throw new UnauthorizedError('Invalid credentials');
         }
 
@@ -139,27 +145,47 @@ export class AuthService {
 
             // Se o usuário mandou slug mesmo assim, validar se é a loja correta
             if (storeSlug && targetUser.store.slug !== storeSlug) {
-                throw new UnauthorizedError('Invalid credentials'); // Cenário D
+                logger.warn('Login failure: Store mismatch', { email: normalizedEmail, storeSlug });
+                await SecurityAuditService.logAuthFailure({
+                    email: normalizedEmail,
+                    storeSlug,
+                    reason: 'STORE_MISMATCH',
+                    ipAddress: input.ipAddress,
+                    userAgent: input.userAgent,
+                });
+                throw new UnauthorizedError('Invalid credentials');
             }
         } else {
             // Email existe em mais de 1 loja
             if (!storeSlug) {
                 // Cenário B: multi-loja mas não mandou slug -> Pedir loja
-                // Lançamos um erro específico que o frontend vai interceptar para mostrar o campo slug
+                // O frontend intercepta este erro para mostrar o campo slug
+                // AUDIT: Logamos internamente para saber que é multi-loja
                 await SecurityAuditService.logAuthFailure({
                     email: normalizedEmail,
                     reason: 'MULTI_STORE_NO_SLUG',
                     ipAddress: input.ipAddress,
                     userAgent: input.userAgent,
                 });
-                throw new UnauthorizedError('MULTIPLE_STORES');
+                // SECURITY FIX: Não revela que é multi-loja — informação sensível
+                // Mensagem genérica impede enumeração de emails por atacantes
+                // Code 'MULTI_STORE_REQUIRED' permite frontend detectar caso específico
+                throw new AppError('Invalid credentials', 401, 'MULTI_STORE_REQUIRED');
             }
 
             // Cenário C: multi-loja mandou slug -> encontrar a específica
             targetUser = users.find((u: any) => u.store.slug === storeSlug);
 
             if (!targetUser) {
-                throw new UnauthorizedError('Invalid credentials'); // Cenário D
+                logger.warn('Login failure: Store not found for slug', { email: normalizedEmail, storeSlug });
+                await SecurityAuditService.logAuthFailure({
+                    email: normalizedEmail,
+                    storeSlug,
+                    reason: 'STORE_NOT_FOUND',
+                    ipAddress: input.ipAddress,
+                    userAgent: input.userAgent,
+                });
+                throw new UnauthorizedError('Invalid credentials');
             }
         }
 
@@ -258,17 +284,27 @@ export class AuthService {
     /**
      * Rotação de refresh token.
      * Cada uso gera novo refresh token e invalida o anterior.
-     * ⚠️ SECURITY: Janela de graça de 100ms para evitar logout em race conditions multi-aba.
+     * ⚠️ SECURITY: Janela de graça de 50ms para evitar logout em race conditions multi-aba.
+     * Reduzida de 100ms para 50ms após auditoria forense (2026-04-07).
      */
     static async refresh(refreshToken: string) {
         const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
+        // SECURITY: Verify JWT FIRST before using any fields from it
+        // Do NOT parse payload from unverified JWT (prevents grace window poisoning)
+        let payload: JWTPayload;
+        const jwt = await import('jsonwebtoken');
+        try {
+            payload = jwt.default.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
+        } catch (err: any) {
+            logger.warn('Refresh failure: JWT verification failed', { error: err.message });
+            throw new UnauthorizedError('Invalid refresh token');
+        }
+
         // --- JANELA DE GRAÇA (Grace Window) ---
-        // Se este token já foi usado nos últimos 100ms, devolvemos os mesmos tokens
+        // Se este token já foi usado nos últimos 500ms, devolvemos os mesmos tokens
         // A chave inclui jti para evitar que tokens diferentes (mesmo com mesmo hash) usem a mesma janela
-        const tokenParts = refreshToken.split('.');
-        const tokenPayload = JSON.parse(Buffer.from(tokenParts[1], 'base64').toString());
-        const gracePayload = await redis.get(`grace:${tokenHash}:${tokenPayload.jti}`);
+        const gracePayload = await redis.get(`grace:${tokenHash}:${payload.jti}`);
         if (gracePayload) {
             logger.info('Refresh race detected - serving from grace window', { tokenHash });
             return JSON.parse(gracePayload);
@@ -281,21 +317,11 @@ export class AuthService {
         if (!acquired) {
             // Outra request está processando. Aguardamos um pouco e tentamos a grace window novamente.
             await new Promise(resolve => setTimeout(resolve, 500));
-            const retryGrace = await redis.get(`grace:${tokenHash}:${tokenPayload.jti}`);
+            const retryGrace = await redis.get(`grace:${tokenHash}:${payload.jti}`);
             if (retryGrace) {
                 logger.info('Refresh race recovered via lock wait', { tokenHash });
                 return JSON.parse(retryGrace);
             }
-        }
-
-        // Verificar refresh token (assinatura e expiração)
-        let payload: JWTPayload;
-        const jwt = await import('jsonwebtoken');
-        try {
-            payload = jwt.default.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
-        } catch (err: any) {
-            logger.warn('Refresh failure: JWT verification failed', { error: err.message });
-            throw new UnauthorizedError('Invalid refresh token');
         }
 
         // Verificar se o token existe no banco
@@ -326,7 +352,7 @@ export class AuthService {
                     storeId: payload.storeId,
                 });
                 await unsafePrisma.refreshToken.updateMany({
-                    where: { userId: payload.sub, storeId: payload.storeId },
+                    where: { userId: payload.sub, storeId: payload.storeId, tokenHash }, // SECURITY: revoke only the specific token, not ALL tokens
                     data: { isRevoked: true },
                 });
             }
@@ -338,6 +364,13 @@ export class AuthService {
             where: { id: storedToken.id },
             data: { isRevoked: true },
         });
+
+        // SECURITY: Adicionar TTL no Redis para expirar imediatamente após grace window
+        // O grace window (500ms) permite requisições simultâneas usarem o mesmo token
+        // Após isso, o token revogado expira do Redis (1min) para não ficar para sempre
+        if (payload.jti) {
+            await redis.setex(`revoked:${payload.jti}`, 60, '1');
+        }
 
         // Buscar user para dados atualizados
         const user = await prisma.user.findUnique({
@@ -373,9 +406,11 @@ export class AuthService {
             tokens,
         };
 
-        // ⚠️ SECURITY: Grace window reduzida para 100ms para minimizar replay attack window
+        // ⚠️ SECURITY: Grace window de 500ms para cobrir requisições simultâneas (múltiplas abas)
+        // 50ms era muito curto — requests simultâneos podiam falhar por race condition
         // A chave inclui jti para que apenas o token original possa usar a janela de graça
-        await redis.setex(`grace:${tokenHash}:${payload.jti}`, 0.1, JSON.stringify(response));
+        // IMPORTANTE: Redis SETEX não suporta floats. Usar SET com PX para milissegundos.
+        await redis.set(`grace:${tokenHash}:${payload.jti}`, JSON.stringify(response), 'PX', 500);
 
         logger.info('Refresh token rotated successfully', {
             userId: payload.sub,

@@ -34,13 +34,13 @@ export class WarrantyController {
     // ✅ PÚBLICO: Lista garantias por token do cliente (portal)
     static async getByToken(req: Request, res: Response, next: NextFunction) {
         try {
-            const { token } = req.query;
+            const token = req.params.token as string;
             if (!token) {
                 res.status(400).json({ success: false, error: 'Token requerido' });
                 return;
             }
 
-            const result = await WarrantyService.getByPortalToken(token as string);
+            const result = await WarrantyService.getByPortalToken(token);
             res.json({ success: true, data: result });
         } catch (error) { next(error); }
     }

@@ -8,13 +8,13 @@ export const createWarrantySchema = z.object({
         serviceOrderId: z.string().optional().nullable(),
         saleId: z.string().optional().nullable(),
         productId: z.string().optional().nullable(),
-        description: z.string().min(1, 'A descrição da garantia é obrigatória'),
+        description: z.string().min(1).max(500),
         endDate: z.string().datetime('A data de fim deve ser válida'),
-        notes: z.string().optional().nullable(),
+        notes: z.string().max(1000).optional().nullable(),
     }).refine((data) => {
         if (data.type === 'SERVICE' && !data.serviceOrderId) return false;
         if (data.type === 'PRODUCT' && !data.productId) return false;
-        if (data.type === 'DEVICE' && !data.saleId) return false; // Usually devices are sold via pdv or service order...
+        if (data.type === 'DEVICE' && !data.saleId) return false;
         return true;
     }, {
         message: 'A referência correta deve ser fornecida para o tipo de garantia (serviceOrderId, productId, ou saleId)',
@@ -37,11 +37,11 @@ export const claimWarrantySchema = z.object({
         id: z.string().min(1),
     }),
     body: z.object({
-        reason: z.string().min(1, 'O motivo do acionamento é obrigatório'),
-        cost: z.number().int().min(0).default(0), // em centavos
+        reason: z.string().min(1).max(500),
+        cost: z.number().int().min(0).max(99999999999).default(0), // em centavos
         technicianId: z.string().optional().nullable(),
-        resolution: z.string().optional().nullable(),
-        photos: z.array(z.string()).optional().default([]),
+        resolution: z.string().max(1000).optional().nullable(),
+        photos: z.array(z.string()).max(20).optional().default([]),
     }),
 });
 

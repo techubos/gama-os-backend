@@ -8,13 +8,13 @@ export const createProductSchema = z.object({
     barcode: z.string().optional().nullable(),
     description: z.string().optional().nullable(),
     photos: z.array(z.string()).optional().default([]), // Expected to be array of URLs after upload
-    costPrice: z.number().int().min(0).default(0), // EM CENTAVOS
-    salePrice: z.number().int().min(0).default(0), // EM CENTAVOS
-    stock: z.number().int().default(0),
-    minStock: z.number().int().default(0),
+    costPrice: z.number().int().min(0).max(99999999999).default(0), // EM CENTAVOS — protection-in-depth
+    salePrice: z.number().int().min(0).max(99999999999).default(0), // EM CENTAVOS — protection-in-depth
+    stock: z.number().int().min(0).max(99999999).default(0), // protection-in-depth
+    minStock: z.number().int().min(0).max(99999999).default(0), // protection-in-depth
     location: z.string().optional().nullable(),
     supplierId: z.string().optional().nullable(),
-    warrantyDays: z.number().int().min(0).default(0),
+    warrantyDays: z.number().int().min(0).max(3650).default(0), // máx 10 anos
     isSerialized: z.boolean().default(false),
     sellInPdv: z.boolean().default(true),
     useInOs: z.boolean().default(true),
@@ -38,11 +38,12 @@ export const listProductsSchema = z.object({
 });
 
 export const stockEntrySchema = z.object({
-    quantity: z.number().int().min(1, 'Quantidade deve ser maior que zero'),
-    costPrice: z.number().int().min(0, 'Custo unitário deve ser maior ou igual a zero').optional(), // Se não enviar, usa o do produto
-    reason: z.string().optional().nullable(),
-    supplierId: z.string().optional().nullable(), // For keeping track locally in movement
-    referenceId: z.string().optional().nullable(), // Invoice or PO num
+    quantity: z.number().int().min(1).max(99999, 'Quantidade excede limite seguro'),
+    costPrice: z.number().int().min(0).max(99999999999, 'Custo unitário excede limite seguro').optional(),
+    reason: z.string().max(500).optional().nullable(),
+    supplierId: z.string().max(100).optional().nullable(),
+    referenceId: z.string().max(100).optional().nullable(),
+    idempotencyKey: z.string().min(1).max(100).optional(), // Previne entrada duplicada por retry/clique
 });
 
 export const listMovementsSchema = z.object({

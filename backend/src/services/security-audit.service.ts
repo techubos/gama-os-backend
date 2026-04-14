@@ -17,7 +17,7 @@ export class SecurityAuditService {
     static async logAuthFailure(params: {
         email: string;
         storeSlug?: string;
-        reason: 'EMAIL_NOT_FOUND' | 'INVALID_PASSWORD' | 'ACCOUNT_DISABLED' | 'STORE_DISABLED' | 'MULTI_STORE_NO_SLUG';
+        reason: 'EMAIL_NOT_FOUND' | 'INVALID_PASSWORD' | 'ACCOUNT_DISABLED' | 'STORE_DISABLED' | 'MULTI_STORE_NO_SLUG' | 'STORE_MISMATCH' | 'STORE_NOT_FOUND';
         ipAddress?: string;
         userAgent?: string;
         metadata?: Record<string, unknown>;
@@ -110,6 +110,61 @@ export class SecurityAuditService {
         } catch (error) {
             logger.error('Failed to log brute force detection', {
                 error: error instanceof Error ? error.message : 'Unknown error',
+            });
+        }
+    }
+
+    /**
+     * Log de ações administrativas (super-admin).
+     * Usa SUSPICIOUS_ACTIVITY como event type genérico.
+     */
+    static async logAdminAction(params: {
+        adminUserId: string;
+        adminEmail?: string;
+        action: string;
+        targetType: 'TrialLead' | 'Store' | 'Subscription' | 'User';
+        targetId?: string;
+        storeSlug?: string;
+        reason?: string;
+        ipAddress?: string;
+        userAgent?: string;
+        metadata?: Record<string, unknown>;
+    }): Promise<void> {
+        try {
+            const emailHash = params.adminEmail
+                ? hashString(params.adminEmail.toLowerCase().trim())
+                : null;
+
+            await prisma.securityEvent.create({
+                data: {
+                    eventType: SecurityEventType.SUSPICIOUS_ACTIVITY,
+                    emailHash,
+                    storeSlug: params.storeSlug || null,
+                    reason: params.action,
+                    ipAddress: params.ipAddress || null,
+                    userAgent: params.userAgent || null,
+                    metadata: {
+                        action: params.action,
+                        targetType: params.targetType,
+                        targetId: params.targetId,
+                        reason: params.reason,
+                        ...(params.metadata || {}),
+                    },
+                },
+            });
+
+            logger.security('Admin action logged', {
+                adminUserId: params.adminUserId,
+                action: params.action,
+                targetType: params.targetType,
+                targetId: params.targetId,
+                ip: params.ipAddress,
+            });
+        } catch (error) {
+            // Security audit NUNCA pode derrubar a operação principal
+            logger.error('Failed to log admin action', {
+                error: error instanceof Error ? error.message : 'Unknown error',
+                action: params.action,
             });
         }
     }

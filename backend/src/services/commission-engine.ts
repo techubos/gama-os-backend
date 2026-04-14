@@ -85,15 +85,19 @@ export class CommissionEngine {
     static async cancel(tx: Prisma.TransactionClient, storeId: string, reference: { saleId?: string, serviceOrderId?: string }) {
         if (!reference.saleId && !reference.serviceOrderId) return;
 
+        // SECURITY: Use SELECT FOR UPDATE to lock commission rows and prevent race
+        // between checking PAID status and processing cancellations
         // 1. Verificar se existem comissões já PAGAS para esta referência
-        const paidCommissions = await tx.commission.findMany({
-            where: {
-                storeId,
-                ...reference,
-                status: 'PAID'
-            },
-            include: { user: { select: { name: true } } }
-        });
+        const paidCommissions = await tx.$queryRaw<any[]>`
+            SELECT c.*, u.name as "userName"
+            FROM "Commission" c
+            JOIN "User" u ON c."userId" = u.id
+            WHERE c."storeId" = ${storeId}
+              AND c."saleId" = ${reference.saleId}
+              AND c."serviceOrderId" = ${reference.serviceOrderId}
+              AND c.status = 'PAID'
+            FOR UPDATE OF c
+        `;
 
         // Se houver comissões pagas, criar pendência de ajuste formal (NÃO reverter automaticamente)
         if (paidCommissions.length > 0) {
@@ -105,8 +109,8 @@ export class CommissionEngine {
                         commissionId: comm.id,
                         userId: comm.userId,
                         originalAmount: comm.amount,
-                        reason: reference.saleId 
-                            ? 'CANCELAMENTO_DE_VENDA_PDVA' 
+                        reason: reference.saleId
+                            ? 'CANCELAMENTO_DE_VENDA_PDVA'
                             : 'CANCELAMENTO_DE_ORDEM_DE_SERVICO',
                         referenceId: reference.saleId || reference.serviceOrderId || null,
                         referenceType: reference.saleId ? 'SALE' : 'SERVICE_ORDER',
@@ -124,7 +128,7 @@ export class CommissionEngine {
                     module: 'commissions',
                     recordId: comm.id,
                     newData: {
-                        message: `Venda/OS cancelada. Comissão do usuário ${comm.user.name} já foi PAGA. Criada pendência de ajuste pendente.`,
+                        message: `Venda/OS cancelada. Comissão do usuário ${comm.userName} já foi PAGA. Criada pendência de ajuste pendente.`,
                         amountCents: comm.amount,
                         reference
                     },

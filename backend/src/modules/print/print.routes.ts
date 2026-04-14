@@ -5,6 +5,8 @@ import { injectTenant } from '../../middleware/tenant.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { microCache } from '../../middleware/cache.middleware.js';
 import { asyncControllerWrapper } from '../../middleware/async-handler.js';
+import { validateBody } from '../../middleware/validate.js';
+import { updatePrintConfigSchema, updateGlobalPrintConfigSchema, previewHtmlSchema } from './print.schemas.js';
 
 const router = Router();
 
@@ -18,12 +20,12 @@ router.get('/quote/public/:id', requirePermission('quotes:read'), asyncControlle
 router.get('/movement/public/:id', requirePermission('inventory:read'), asyncControllerWrapper(PrintController.printStockMovement));
 router.get('/shopping-list/public', requirePermission('inventory:read'), asyncControllerWrapper(PrintController.printShoppingList));
 router.get('/closing/public/:userId/:month', requirePermission('employees:read'), asyncControllerWrapper(PrintController.printClosing));
-router.post('/preview-html', requirePermission('os:read'), asyncControllerWrapper(PrintController.previewHtml));
+router.post('/preview-html', requirePermission('os:read'), validateBody(previewHtmlSchema), asyncControllerWrapper(PrintController.previewHtml));
 router.get('/sample/:docType', requirePermission('os:read'), asyncControllerWrapper(PrintController.getSampleData));
 
 // Configurações
 router.get('/configs', requirePermission('settings:read'), microCache(5), asyncControllerWrapper(PrintController.getConfigs));
-router.post('/config', requirePermission('settings:write'), asyncControllerWrapper(PrintController.updateConfig));
-router.post('/config/global', requirePermission('settings:write'), asyncControllerWrapper(PrintController.updateGlobalConfig));
+router.post('/config', requirePermission('settings:write'), validateBody(updatePrintConfigSchema), asyncControllerWrapper(PrintController.updateConfig));
+router.post('/config/global', requirePermission('settings:write'), validateBody(updateGlobalPrintConfigSchema), asyncControllerWrapper(PrintController.updateGlobalConfig));
 
 export default router;

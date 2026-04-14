@@ -19,8 +19,10 @@ export class GoalRewardEngine {
         snapshotPayload: any
     ) {
         const periodStr = `${year}-${month.toString().padStart(2, '0')}`;
-        // Para elegibilidade temporal, limitamos o fim do mês
-        const endOfMonth = new Date(year, month, 0, 23, 59, 59, 999);
+        // Para elegibilidade temporal, limitamos o fim do mês (UTC)
+        // month é 1-12, day=0 significa último dia do mês anterior em JS Date
+        // Date.UTC(year, month, 0, ...) com month 1-12 = último dia desse mês
+        const endOfMonth = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
 
         // 1. Extrair TODAS as metas batidas (>= 100%) diretamente do SNAPSHOT (fonte da verdade)
         const goalsSummary = snapshotPayload.goalsSummary || {};
@@ -74,32 +76,38 @@ export class GoalRewardEngine {
                 recipients = [dbGoal.userId];
             } else if (dbGoal.teamId) {
                 // META DE TIME: Membros ativos NO MÊS fechado.
-                const members = await tx.teamMember.findMany({
-                    where: {
-                        teamId: dbGoal.teamId,
-                        createdAt: { lte: endOfMonth },
-                        OR: [
-                            { leftAt: null },
-                            { leftAt: { gt: endOfMonth } } // Saiu depois do fim do mês
-                        ]
-                    },
-                    select: { userId: true }
+                // SECURITY FIX: Verify team belongs to this store before querying members
+                const team = await tx.team.findFirst({
+                    where: { id: dbGoal.teamId, storeId },
+                    select: { id: true }
                 });
-                recipients = members.map(m => m.userId);
+
+                if (!team) {
+                    recipients = []; // Team not found or doesn't belong to this store
+                } else {
+                    const members = await tx.teamMember.findMany({
+                        where: {
+                            teamId: dbGoal.teamId,
+                            createdAt: { lte: endOfMonth },
+                            OR: [
+                                { leftAt: null },
+                                { leftAt: { gt: endOfMonth } } // Saiu depois do fim do mês
+                            ]
+                        },
+                        select: { userId: true }
+                    });
+                    recipients = members.map(m => m.userId);
+                }
             } else {
-                // META GLOBAL DE LOJA: Todos os usuários com vínculo com a loja que estão ativos (não desligados/afastados)
-                // Consideramos ativos quem não tem desativação lógica se existir.
+                // META GLOBAL DE LOJA: Todos os usuários ativos da loja
+                // SECURITY FIX: Filter only active users (not inactive/fired)
                 const activeUsers = await tx.user.findMany({
-                    where: { 
-                        storeId, 
-                        // Assumindo que pode haver isActive no User em alguns sistemas. 
-                        // O Prisma não reclamará, mas se falhar ajustaremos via compilador.
-                        // Para segurança do MVP: lista todos do store.
+                    where: {
+                        storeId,
+                        isActive: true, // SECURITY: Only active employees receive bonus
                     },
                     select: { id: true }
                 });
-                
-                // Em um sistema real poderíamos ter { isActive: true } ou { role: { not: 'SYSTEM' } }
                 recipients = activeUsers.map(u => u.id);
             }
 

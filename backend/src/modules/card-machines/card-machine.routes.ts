@@ -4,8 +4,8 @@ import { authenticate } from '../../middleware/auth.js';
 import { injectTenant } from '../../middleware/tenant.js';
 import { requirePermission } from '../../middleware/permissions.js';
 import { requireFeature } from '../../middleware/plan-guard.middleware.js';
-import { validateBody } from '../../middleware/validate.js';
-import { createCardMachineSchema, updateCardMachineSchema, simulateFeeSchema, simulateVolumeSchema } from './card-machine.schemas.js';
+import { validateBody, validateQuery } from '../../middleware/validate.js';
+import { createCardMachineSchema, updateCardMachineSchema, simulateFeeSchema, simulateVolumeSchema, conciliationSchema, machineStatsQuerySchema, conciliationQuerySchema } from './card-machine.schemas.js';
 
 const router = Router();
 
@@ -20,8 +20,8 @@ router.post('/simulate-volume', requirePermission('sales:create'), validateBody(
 
 // Rotas CRUD
 router.get('/insights', requireFeature('MAQUININHAS_INSIGHTS'), requirePermission('settings:read'), CardMachineController.getInsights);
-router.get('/stats', requirePermission('reports:read'), CardMachineController.getMachineStats);
-router.get('/conciliation', requireFeature('MAQUININHAS_CONCILIACAO'), requirePermission('reports:read'), CardMachineController.getConciliation);
+router.get('/stats', requirePermission('reports:read'), validateQuery(machineStatsQuerySchema), CardMachineController.getMachineStats);
+router.get('/conciliation', requireFeature('MAQUININHAS_CONCILIACAO'), requirePermission('reports:read'), validateQuery(conciliationQuerySchema), CardMachineController.getConciliation);
 router.get('/', requirePermission('settings:read'), CardMachineController.list);
 router.post('/', requirePermission('settings:update'), validateBody(createCardMachineSchema), CardMachineController.create);
 router.get('/:id', requirePermission('settings:read'), CardMachineController.getById);

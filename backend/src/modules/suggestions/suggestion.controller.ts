@@ -41,7 +41,7 @@ export class SuggestionController {
 
     const data = schema.parse(req.body);
     const suggestion = await SuggestionService.create(storeId, userId, data);
-    res.status(21).json(suggestion);
+    res.status(201).json(suggestion);
   }
 
   static async vote(req: Request, res: Response) {
@@ -64,7 +64,7 @@ export class SuggestionController {
 
     const { content } = schema.parse(req.body);
     const comment = await SuggestionService.addComment(storeId, userId, id, content);
-    res.status(21).json(comment);
+    res.status(201).json(comment);
   }
 
   static async updateStatus(req: Request, res: Response) {

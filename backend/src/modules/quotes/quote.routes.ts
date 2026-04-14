@@ -11,7 +11,10 @@ import {
     updateQuoteSchema,
     updateQuoteStatusSchema,
     convertQuoteSchema,
-    listQuotesSchema
+    listQuotesSchema,
+    previewQuoteSchema,
+    validateConversionSchema,
+    dashboardStatsQuerySchema
 } from './quote.schemas.js';
 
 const router = Router();
@@ -37,6 +40,7 @@ router.get('/sellers',
 router.get('/dashboard',
     requirePermission('quotes:read'),
     microCache(5),
+    validateQuery(dashboardStatsQuerySchema),
     QuoteController.getDashboardStats
 );
 
@@ -56,6 +60,7 @@ router.get('/metrics',
 // POST /api/quotes/preview (Engine Matemático - Zero cálculo no frontend)
 router.post('/preview',
     requirePermission('quotes:read'), // Apenas ler já permite simular
+    validateBody(previewQuoteSchema.shape.body),
     QuoteController.preview
 );
 
@@ -118,6 +123,7 @@ router.get('/approved-without-os',
 // POST /api/quotes/validate-conversion (Valida se pode converter)
 router.post('/validate-conversion',
     requirePermission('quotes:read'),
+    validateBody(validateConversionSchema.shape.body),
     QuoteController.validateConversion
 );
 

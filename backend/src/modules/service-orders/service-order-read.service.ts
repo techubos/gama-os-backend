@@ -163,7 +163,7 @@ export class ServiceOrderReadService {
      * Busca OS por token de portal (cliente acessa área logada do portal).
      * Valida que o token pertence ao cliente e retorna dados limitados.
      */
-    static async getByPortalToken(osId: string, token: string) {
+    static async getByPortalToken(osId: string | undefined, token: string) {
         const client = await prisma.client.findFirst({
             where: { portalToken: token }
         });
@@ -172,8 +172,14 @@ export class ServiceOrderReadService {
             throw new NotFoundError('Token inválido');
         }
 
+        const orderQuery: { id?: string; clientId: string; storeId: string } = {
+            clientId: client.id,
+            storeId: client.storeId,
+        };
+        if (osId) orderQuery.id = osId;
+
         const order = await prisma.serviceOrder.findFirst({
-            where: { id: osId, clientId: client.id },
+            where: orderQuery,
             include: {
                 client: { select: { id: true, name: true, phone: true } },
                 technician: { select: { id: true, name: true } },

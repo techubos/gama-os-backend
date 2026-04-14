@@ -5,20 +5,20 @@ import { Prisma } from '@prisma/client';
 
 export class DevicePurchaseService {
     static async create(storeId: string, userId: string, input: CreatePurchaseInput) {
-        // Validação de IMEI único por loja (antes da transaction)
-        if (input.imei) {
-            const existing = await prisma.deviceUnit.findFirst({
-                where: { storeId, imei: input.imei }
-            });
-            if (existing) {
-                throw new AppError(
-                    `Já existe um aparelho cadastrado com este IMEI nesta loja.`,
-                    400, 'DUPLICATE_IMEI'
-                );
-            }
-        }
-
         return await prisma.$transaction(async (tx: typeof prisma) => {
+            // SECURITY: IMEI check inside transaction to prevent TOCTOU race
+            if (input.imei) {
+                const existing = await tx.deviceUnit.findFirst({
+                    where: { storeId, imei: input.imei }
+                });
+                if (existing) {
+                    throw new AppError(
+                        `Já existe um aparelho cadastrado com este IMEI nesta loja.`,
+                        400, 'DUPLICATE_IMEI'
+                    );
+                }
+            }
+
             const deviceUnit = await tx.deviceUnit.create({
                 data: {
                     storeId,

@@ -3,17 +3,25 @@ import { prisma } from '../../config/database.js';
 import { logger } from '../../config/logger.js';
 import { CouponType } from './enums/coupon.enum.js';
 
+function safeLimit(limit: string | number | undefined, defaultVal: number, max: number): number {
+  const n = typeof limit === 'string' ? parseInt(limit) : (limit ?? defaultVal);
+  return Math.max(1, Math.min(Number.isFinite(n) ? n : defaultVal, max));
+}
+
 export const CouponController = {
   /**
    * GET /api/coupons
-   * Lista cupons (admin)
+   * Lista cupons (admin) - SECURITY: storeId filter added
    */
   async list(req: Request, res: Response) {
     try {
+      const storeId = (req as any).storeId;
       const { isActive, type, affiliateId, page = '1', limit = '50' } = req.query;
-      const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
+      const safePg = safeLimit(page as string, 1, 1000);
+      const safeLim = safeLimit(limit as string, 50, 100);
+      const skip = (safePg - 1) * safeLim;
 
-      const where: any = {};
+      const where: any = { storeId }; // SECURITY: tenant isolation
       if (isActive !== undefined) where.isActive = isActive === 'true';
       if (type) where.type = type;
       if (affiliateId) where.affiliateId = affiliateId;
@@ -22,7 +30,7 @@ export const CouponController = {
         prisma.coupon.findMany({
           where,
           skip,
-          take: parseInt(limit as string),
+          take: safeLim,
           orderBy: { createdAt: 'desc' },
           include: {
             affiliate: {
@@ -38,23 +46,24 @@ export const CouponController = {
         data: coupons,
         pagination: {
           total,
-          page: parseInt(page as string),
-          limit: parseInt(limit as string),
-          pages: Math.ceil(total / parseInt(limit as string)),
+          page: safePg,
+          limit: safeLim,
+          pages: Math.ceil(total / safeLim),
         },
       });
     } catch (error: any) {
       logger.error('[Coupon] Erro ao listar cupons', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * POST /api/coupons
-   * Cria cupom (admin)
+   * Cria cupom (admin) - SECURITY: storeId added
    */
   async create(req: Request, res: Response) {
     try {
+      const storeId = (req as any).storeId;
       const {
         code,
         type,
@@ -67,8 +76,8 @@ export const CouponController = {
         affiliateId,
       } = req.body;
 
-      // Validar código único
-      const existing = await prisma.coupon.findUnique({ where: { code } });
+      // Validar código único por tenant
+      const existing = await prisma.coupon.findUnique({ where: { storeId, code } }); // SECURITY: storeId added
       if (existing) {
         res.status(400).json({ success: false, error: 'Código já existe' });
         return;
@@ -83,7 +92,7 @@ export const CouponController = {
         return;
       }
 
-      // ValidarBenefícios según tipo
+      // Validar benefícios según tipo
       if (type === CouponType.DISCOUNT_PCT && (!discountPct || discountPct <= 0 || discountPct > 100)) {
         res.status(400).json({ success: false, error: 'discountPct deve ser entre 1 e 100' });
         return;
@@ -99,6 +108,7 @@ export const CouponController = {
 
       const coupon = await prisma.coupon.create({
         data: {
+          storeId, // SECURITY: tenant isolation
           code: code.toUpperCase(),
           type,
           discountPct: discountPct || null,
@@ -111,23 +121,24 @@ export const CouponController = {
         },
       });
 
-      logger.info('[Coupon] Cupom criado', { id: coupon.id, code: coupon.code });
+      logger.info('[Coupon] Cupom criado', { id: coupon.id, code: coupon.code, storeId });
       res.status(201).json({ success: true, data: coupon });
     } catch (error: any) {
       logger.error('[Coupon] Erro ao criar cupom', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * GET /api/coupons/:id
-   * Detalhe cupom
+   * Detalhe cupom - SECURITY: storeId filter added
    */
   async getById(req: Request, res: Response) {
     try {
+      const storeId = (req as any).storeId;
       const { id } = req.params;
-      const coupon = await prisma.coupon.findUnique({
-        where: { id },
+      const coupon = await prisma.coupon.findFirst({ // SECURITY: findFirst with storeId
+        where: { id, storeId },
         include: {
           affiliate: {
             select: { id: true, name: true, email: true, commissionPct: true },
@@ -143,16 +154,17 @@ export const CouponController = {
       res.json({ success: true, data: coupon });
     } catch (error: any) {
       logger.error('[Coupon] Erro ao buscar cupom', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * PATCH /api/coupons/:id
-   * Atualiza cupom
+   * Atualiza cupom - SECURITY: storeId filter added
    */
   async update(req: Request, res: Response) {
     try {
+      const storeId = (req as any).storeId;
       const { id } = req.params;
       const {
         code,
@@ -167,15 +179,16 @@ export const CouponController = {
         affiliateId,
       } = req.body;
 
-      const coupon = await prisma.coupon.findUnique({ where: { id } });
+      // SECURITY: findFirst with storeId to prevent cross-tenant update
+      const coupon = await prisma.coupon.findFirst({ where: { id, storeId } });
       if (!coupon) {
         res.status(404).json({ success: false, error: 'Cupom não encontrado' });
         return;
       }
 
-      // Se mudar código, verificarunique
+      // Se mudar código, verificar unicidade dentro do tenant
       if (code && code !== coupon.code) {
-        const existing = await prisma.coupon.findUnique({ where: { code } });
+        const existing = await prisma.coupon.findFirst({ where: { storeId, code } }); // SECURITY: storeId added
         if (existing) {
           res.status(400).json({ success: false, error: 'Código já existe' });
           return;
@@ -183,7 +196,7 @@ export const CouponController = {
       }
 
       const updated = await prisma.coupon.update({
-        where: { id },
+        where: { id, storeId }, // SECURITY: storeId in WHERE
         data: {
           code: code ? code.toUpperCase() : undefined,
           type: type || undefined,
@@ -198,43 +211,48 @@ export const CouponController = {
         },
       });
 
-      logger.info('[Coupon] Cupom atualizado', { id: updated.id });
+      logger.info('[Coupon] Cupom atualizado', { id: updated.id, storeId });
       res.json({ success: true, data: updated });
     } catch (error: any) {
       logger.error('[Coupon] Erro ao atualizar cupom', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * DELETE /api/coupons/:id
-   * Desativa cupom (soft delete)
+   * Desativa cupom (soft delete) - SECURITY: storeId filter added
    */
   async delete(req: Request, res: Response) {
     try {
+      const storeId = (req as any).storeId;
       const { id } = req.params;
-      const coupon = await prisma.coupon.findUnique({ where: { id } });
+      // SECURITY: findFirst with storeId to prevent cross-tenant delete
+      const coupon = await prisma.coupon.findFirst({ where: { id, storeId } });
       if (!coupon) {
         res.status(404).json({ success: false, error: 'Cupom não encontrado' });
         return;
       }
 
       const updated = await prisma.coupon.update({
-        where: { id },
+        where: { id, storeId }, // SECURITY: storeId in WHERE
         data: { isActive: false },
       });
 
-      logger.info('[Coupon] Cupom desativado', { id });
+      logger.info('[Coupon] Cupom desativado', { id, storeId });
       res.json({ success: true, data: updated });
     } catch (error: any) {
       logger.error('[Coupon] Erro ao desativar cupom', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * GET /api/coupons/validate/:code
-   * Valida cupom (usado no cadastro)
+   * Valida cupom (usado no cadastro) - validate é público via rota
+   * SECURITY: Does not need storeId — coupon code uniqueness is global
+   * but we need to return only safe data (no cross-tenant data leak).
+   * The validate endpoint intentionally doesn't reveal other tenants' data.
    */
   async validate(req: Request, res: Response) {
     try {
@@ -254,7 +272,7 @@ export const CouponController = {
         return;
       }
 
-      // Verificarse está ativo
+      // Verificar se está ativo
       if (!coupon.isActive) {
         res.status(400).json({ success: false, error: 'Cupom inativo', code: 'COUPON_INACTIVE' });
         return;
@@ -298,25 +316,26 @@ export const CouponController = {
       res.json({ success: true, data: benefits });
     } catch (error: any) {
       logger.error('[Coupon] Erro ao validar cupom', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * POST /api/coupons/:id/increment-usage
    * Incrementa contagem de uso (chamado após cadastro validado)
-   * ATOMIC: Uses transaction with FOR UPDATE lock to prevent race conditions
+   * SECURITY: storeId added to prevent cross-tenant usage increment
+   * ATOMIC: Uses transaction with FOR UPDATE lock
    */
   async incrementUsage(req: Request, res: Response) {
     try {
+      const storeId = (req as any).storeId;
       const { id } = req.params;
 
-      // Use atomic transaction with FOR UPDATE lock to prevent race conditions
+      // SECURITY: storeId in atomic transaction
       const result = await prisma.$transaction(async (tx: typeof prisma) => {
         // Acquire row-level lock with FOR UPDATE to prevent race conditions
-        // This ensures concurrent requests are serialized at this point
         const coupon = await tx.$queryRaw<{ id: string; maxUses: number | null; usedCount: number }[]>`
-          SELECT id, "maxUses", "usedCount" FROM coupons WHERE id = ${id} FOR UPDATE
+          SELECT id, "maxUses", "usedCount" FROM coupons WHERE id = ${id} AND "storeId" = ${storeId} FOR UPDATE NOWAIT
         `;
 
         if (!coupon || coupon.length === 0) {
@@ -330,7 +349,7 @@ export const CouponController = {
         }
 
         const updated = await tx.coupon.update({
-          where: { id },
+          where: { id, storeId }, // SECURITY: storeId in WHERE
           data: { usedCount: { increment: 1 } },
         });
 
@@ -348,7 +367,7 @@ export const CouponController = {
         return;
       }
       logger.error('[Coupon] Erro ao incrementar uso', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 };

@@ -2,6 +2,9 @@ import { redis } from '../config/redis.js';
 import { logger } from '../config/logger.js';
 import { cacheHitsTotal, cacheMissesTotal } from '../monitoring/metrics.js';
 
+const LOCK_TTL_SECONDS = 10;
+const LOCK_SUFFIX = ':lock';
+
 class CacheService {
     /**
      * Recupera um valor do cache
@@ -32,6 +35,40 @@ class CacheService {
         } catch (error) {
             logger.error(`[CacheService] Erro ao salvar chave ${key}:`, error);
         }
+    }
+
+    /**
+     * Get-or-set com stampede prevention via Redis lock.
+     * Só uma requisição recalcula o cache; as demais esperam o resultado.
+     * TTL maior (5-15min) para evitar refresh frequente.
+     */
+    async getOrSet<T>(key: string, factory: () => Promise<T>, ttl: number = 300): Promise<T> {
+        // 1. Tenta cache
+        const cached = await this.getCache<T>(key);
+        if (cached !== null) return cached;
+
+        // 2. Tenta acquire lock
+        const lockKey = key + LOCK_SUFFIX;
+        const lockAcquired = await redis.set(lockKey, '1', 'EX', LOCK_TTL_SECONDS, 'NX');
+
+        if (lockAcquired) {
+            try {
+                // 3. Singleton: só quem acquired o lock recalcula
+                const value = await factory();
+                await this.setCache(key, value, ttl);
+                return value;
+            } finally {
+                await redis.del(lockKey);
+            }
+        } else {
+            // 4. Não conseguiu lock: espera e retrya cache
+            await new Promise(resolve => setTimeout(resolve, 100));
+            const retry = await this.getCache<T>(key);
+            if (retry !== null) return retry;
+
+            // Lock expirou sem cache hit: tenta novamente
+            return this.getOrSet(key, factory, ttl);
+            }
     }
 
     /**

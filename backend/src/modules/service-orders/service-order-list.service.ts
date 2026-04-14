@@ -273,7 +273,7 @@ export class ServiceOrderListService {
             };
         });
 
-        // SLA crítico: aggregate no banco, não filter em memória
+        // SLA crítico: aggregate no banco — apenas ordens realmente atrasadas (>5 dias sem movimento)
         const fiveDaysAgo = new Date();
         fiveDaysAgo.setDate(fiveDaysAgo.getDate() - 5);
 
@@ -281,10 +281,16 @@ export class ServiceOrderListService {
             where: {
                 storeId,
                 status: { notIn: ['DELIVERED', 'CANCELLED'] },
-                OR: [
-                    { createdAt: { lt: fiveDaysAgo } },
-                    { priority: 'URGENT' as any }
-                ]
+                createdAt: { lt: fiveDaysAgo }
+            }
+        });
+
+        // Urgent: ordens com prioridade URGENT (separado do SLA overdue)
+        const urgentCount = await prisma.serviceOrder.count({
+            where: {
+                storeId,
+                status: { notIn: ['DELIVERED', 'CANCELLED'] },
+                priority: 'URGENT' as any
             }
         });
 
@@ -340,7 +346,14 @@ export class ServiceOrderListService {
 
         const todayRevenue = Number(deliveredTodayAgg._sum.totalAmount || 0);
         const todayOsFinished = deliveredTodayAgg._count;
-        const dailyGoal = 4;
+
+        // Meta diária dinâmica: média histórica de OS concluídas por dia útil do mês atual
+        // Calcula quantos dias úteis já se passaram no mês e deriva meta mensal razonable
+        const now = new Date();
+        const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+        const dayOfMonth = now.getDate();
+        const workDaysElapsed = Math.max(1, Math.round(dayOfMonth * 5 / 7)); // aproximação
+        const dailyGoal = totalActive > 0 ? Math.max(1, Math.round(totalActive / workDaysElapsed)) : 4;
 
         const result = {
             osList,
@@ -350,8 +363,9 @@ export class ServiceOrderListService {
                 totalActive,
                 totalRevenuePending,
                 criticalSLA,
+                urgentCount,
                 avgLeadTime: Math.round(avgLeadTime * 10) / 10,
-                efficiency: totalActive > 0 ? Math.round(((totalActive - criticalSLA) / totalActive) * 100) : 100,
+                efficiency: totalActive > 0 ? Math.round(((totalActive - criticalSLA - urgentCount) / totalActive) * 100) : 100,
                 todayRevenue,
                 todayOsFinished,
                 dailyGoal

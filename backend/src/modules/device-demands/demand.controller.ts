@@ -7,8 +7,9 @@ export class DeviceDemandController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const input = createDemandSchema.parse(req.body);
-            const demand = await DeviceDemandService.create(authReq.storeId!, authReq.user!.sub, input);
+            const demand = await DeviceDemandService.create(authReq.storeId!, authReq.user.sub, input);
             res.status(201).json({ success: true, data: demand });
         } catch (error) {
             next(error);

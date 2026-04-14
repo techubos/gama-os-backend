@@ -4,6 +4,7 @@ import { TrialStatus } from '../../types/trial.js';
 import { AuthenticatedRequest } from '../../types/index.js';
 import { AppError } from '../../utils/errors.js';
 import { logger } from '../../config/logger.js';
+import { SecurityAuditService } from '../../services/security-audit.service.js';
 
 export class AdminController {
   /**
@@ -43,7 +44,7 @@ export class AdminController {
 
       res.json({
         success: true,
-        data: result.data,
+        items: result.data,
         pagination: result.pagination,
       });
     } catch (error) {
@@ -58,16 +59,11 @@ export class AdminController {
   static async getLeadById(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params as { id: string };
-
-      if (!id) {
-        throw new AppError('ID do lead é obrigatório', 400, 'VALIDATION_ERROR');
-      }
-
       const lead = await AdminService.getLeadById(id);
 
       res.json({
         success: true,
-        data: lead,
+        items: lead,
       });
     } catch (error) {
       next(error);
@@ -82,25 +78,28 @@ export class AdminController {
     try {
       const { id } = req.params as { id: string };
       const { days, reason } = req.body;
-
-      if (!id) {
-        throw new AppError('ID do lead é obrigatório', 400, 'VALIDATION_ERROR');
-      }
-
-      if (!days || typeof days !== 'number' || days <= 0) {
-        throw new AppError('Dias deve ser um número positivo', 400, 'VALIDATION_ERROR');
-      }
-
-      if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
-        throw new AppError('Motivo é obrigatório', 400, 'VALIDATION_ERROR');
-      }
+      const authReq = req as AuthenticatedRequest;
+      const adminUser = authReq.user;
 
       await AdminService.extendTrial(id, { days, reason: reason.trim() });
 
       logger.info('[AdminController] Trial extended', {
         leadId: id,
-        adminId: (req as AuthenticatedRequest).user?.sub,
+        adminId: adminUser?.sub,
         days,
+      });
+
+      // Audit log da ação administrativa
+      await SecurityAuditService.logAdminAction({
+        adminUserId: adminUser?.sub || 'unknown',
+        adminEmail: (adminUser as any)?.email,
+        action: 'EXTEND_TRIAL',
+        targetType: 'TrialLead',
+        targetId: id,
+        reason: reason.trim(),
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent'),
+        metadata: { days },
       });
 
       res.json({
@@ -120,23 +119,8 @@ export class AdminController {
     try {
       const { id } = req.params as { id: string };
       const { planType, months, reason } = req.body;
-
-      if (!id) {
-        throw new AppError('ID do lead é obrigatório', 400, 'VALIDATION_ERROR');
-      }
-
-      const validPlans = ['ESSENCIAL', 'ESCALA', 'IMPERIO'];
-      if (!planType || !validPlans.includes(planType)) {
-        throw new AppError(`planType deve ser um dos: ${validPlans.join(', ')}`, 400, 'VALIDATION_ERROR');
-      }
-
-      if (!months || typeof months !== 'number' || months <= 0) {
-        throw new AppError('Meses deve ser um número positivo', 400, 'VALIDATION_ERROR');
-      }
-
-      if (!reason || typeof reason !== 'string' || reason.trim().length === 0) {
-        throw new AppError('Motivo é obrigatório', 400, 'VALIDATION_ERROR');
-      }
+      const authReq = req as AuthenticatedRequest;
+      const adminUser = authReq.user;
 
       await AdminService.grantPlan(id, {
         planType,
@@ -146,9 +130,22 @@ export class AdminController {
 
       logger.info('[AdminController] Plan granted', {
         leadId: id,
-        adminId: (req as AuthenticatedRequest).user?.sub,
+        adminId: adminUser?.sub,
         planType,
         months,
+      });
+
+      // Audit log da ação administrativa
+      await SecurityAuditService.logAdminAction({
+        adminUserId: adminUser?.sub || 'unknown',
+        adminEmail: (adminUser as any)?.email,
+        action: 'GRANT_PLAN',
+        targetType: 'TrialLead',
+        targetId: id,
+        reason: reason.trim(),
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent'),
+        metadata: { planType, months },
       });
 
       res.json({
@@ -168,21 +165,27 @@ export class AdminController {
     try {
       const { id } = req.params as { id: string };
       const { isVip } = req.body;
-
-      if (!id) {
-        throw new AppError('ID do lead é obrigatório', 400, 'VALIDATION_ERROR');
-      }
-
-      if (typeof isVip !== 'boolean') {
-        throw new AppError('isVip deve ser true ou false', 400, 'VALIDATION_ERROR');
-      }
+      const authReq = req as AuthenticatedRequest;
+      const adminUser = authReq.user;
 
       await AdminService.updateVip(id, isVip);
 
       logger.info('[AdminController] Lead VIP updated', {
         leadId: id,
-        adminId: (req as AuthenticatedRequest).user?.sub,
+        adminId: adminUser?.sub,
         isVip,
+      });
+
+      // Audit log da ação administrativa
+      await SecurityAuditService.logAdminAction({
+        adminUserId: adminUser?.sub || 'unknown',
+        adminEmail: (adminUser as any)?.email,
+        action: 'UPDATE_LEAD_VIP',
+        targetType: 'TrialLead',
+        targetId: id,
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent'),
+        metadata: { isVip },
       });
 
       res.json({
@@ -202,20 +205,25 @@ export class AdminController {
     try {
       const { id } = req.params as { id: string };
       const { notes } = req.body;
-
-      if (!id) {
-        throw new AppError('ID do lead é obrigatório', 400, 'VALIDATION_ERROR');
-      }
-
-      if (typeof notes !== 'string') {
-        throw new AppError('Notes deve ser uma string', 400, 'VALIDATION_ERROR');
-      }
+      const authReq = req as AuthenticatedRequest;
+      const adminUser = authReq.user;
 
       await AdminService.updateNotes(id, notes);
 
       logger.info('[AdminController] Lead notes updated', {
         leadId: id,
-        adminId: (req as AuthenticatedRequest).user?.sub,
+        adminId: adminUser?.sub,
+      });
+
+      // Audit log da ação administrativa
+      await SecurityAuditService.logAdminAction({
+        adminUserId: adminUser?.sub || 'unknown',
+        adminEmail: (adminUser as any)?.email,
+        action: 'UPDATE_LEAD_NOTES',
+        targetType: 'TrialLead',
+        targetId: id,
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent'),
       });
 
       res.json({
@@ -235,20 +243,25 @@ export class AdminController {
     try {
       const { id } = req.params as { id: string };
       const { message } = req.body;
-
-      if (!id) {
-        throw new AppError('ID do lead é obrigatório', 400, 'VALIDATION_ERROR');
-      }
-
-      if (!message || typeof message !== 'string' || message.trim().length === 0) {
-        throw new AppError('Mensagem é obrigatória', 400, 'VALIDATION_ERROR');
-      }
+      const authReq = req as AuthenticatedRequest;
+      const adminUser = authReq.user;
 
       await AdminService.sendWhatsApp(id, message.trim());
 
       logger.info('[AdminController] WhatsApp message sent', {
         leadId: id,
-        adminId: (req as AuthenticatedRequest).user?.sub,
+        adminId: adminUser?.sub,
+      });
+
+      // Audit log da ação administrativa
+      await SecurityAuditService.logAdminAction({
+        adminUserId: adminUser?.sub || 'unknown',
+        adminEmail: (adminUser as any)?.email,
+        action: 'SEND_WHATSAPP',
+        targetType: 'TrialLead',
+        targetId: id,
+        ipAddress: req.ip,
+        userAgent: req.get('user-agent'),
       });
 
       res.json({
@@ -313,7 +326,7 @@ export class AdminController {
 
       res.json({
         success: true,
-        data: metrics,
+        items: metrics,
       });
     } catch (error) {
       next(error);

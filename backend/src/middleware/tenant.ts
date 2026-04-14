@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { AuthenticatedRequest } from '../types/index.js';
 import { logger } from '../config/logger.js';
+import { UnauthorizedError } from '../utils/errors.js';
 
 /**
  * Middleware obrigatório em TODA rota autenticada.
@@ -25,7 +26,7 @@ export const injectTenant = (
             message: 'storeId não encontrado no token JWT'
         });
         
-        return next(new Error('Tenant não disponível no token'));
+        return next(new UnauthorizedError('Tenant não disponível no token'));
     }
     
     // storeId é extraído do JWT token (imutável)

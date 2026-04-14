@@ -122,8 +122,8 @@ export class CardMachineService {
 
         const totalMachines = activeMachines.length;
 
-        let lowestDebit = 0;
-        let highestCredit1x = 0;
+        let lowestDebit: number | null = null;
+        let highestCredit1x: number | null = null;
         let averageCredit1x = 0;
         const withAutoAdvance = activeMachines.filter((m: any) => m.hasAutoAdvance).map((m: any) => m.name);
 
@@ -193,7 +193,7 @@ export class CardMachineService {
     static async getMachineStats(storeId: string, startDate: string, endDate: string) {
         const start = new Date(startDate);
         const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999); // Incluir todo o dia final
+        end.setUTCHours(23, 59, 59, 999); // Incluir todo o dia final
 
         // Buscar FinancialTransactions com cartão no período
         const transactions = await prisma.financialTransaction.findMany({
@@ -219,7 +219,8 @@ export class CardMachineService {
                 saleId: true,
                 serviceOrderId: true
             },
-            orderBy: { paidDate: 'desc' }
+            orderBy: { paidDate: 'desc' },
+            take: 5000 // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         // Separar dados confiáveis (com machineId) de legados
@@ -266,12 +267,13 @@ export class CardMachineService {
         }
 
         // Calculartotais do mês anterior para comparativo
-        const startOfThisMonth = new Date(start);
-        const daysInMonth = new Date(startOfThisMonth.getFullYear(), startOfThisMonth.getMonth() + 1, 0).getDate();
-        const previousMonthStart = new Date(startOfThisMonth);
-        previousMonthStart.setMonth(previousMonthStart.getMonth() - 1);
-        const previousMonthEnd = new Date(previousMonthStart);
-        previousMonthEnd.setDate(daysInMonth);
+        // previousMonthStart = day 1 of previous month at UTC midnight
+        const prevYear = start.getUTCFullYear();
+        const prevMonth = start.getUTCMonth() - 1;
+        const previousMonthStart = new Date(Date.UTC(prevMonth < 0 ? prevYear - 1 : prevYear, prevMonth < 0 ? 11 : prevMonth, 1));
+        // previousMonthEnd = last day of previous month at UTC 23:59:59.999
+        const lastDayOfPrevMonth = new Date(Date.UTC(prevMonth < 0 ? prevYear - 1 : prevYear, prevMonth < 0 ? 12 : prevMonth, 0)).getUTCDate();
+        const previousMonthEnd = new Date(Date.UTC(prevMonth < 0 ? prevYear - 1 : prevYear, prevMonth < 0 ? 11 : prevMonth, lastDayOfPrevMonth, 23, 59, 59, 999));
 
         const previousTransactions = await prisma.financialTransaction.findMany({
             where: {
@@ -336,9 +338,19 @@ export class CardMachineService {
     }) {
         const { machineId, startDate, endDate, includeLegacy } = input;
 
+        // SECURITY: Validar que machineId pertence à storeId (se fornecido)
+        if (machineId) {
+            const machine = await prisma.cardMachine.findFirst({
+                where: { id: machineId, storeId }
+            });
+            if (!machine) {
+                throw new NotFoundError('Card Machine');
+            }
+        }
+
         const start = new Date(startDate);
         const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
+        end.setUTCHours(23, 59, 59, 999);
 
         // Condição base
         const baseWhere: any = {
@@ -369,7 +381,8 @@ export class CardMachineService {
                 saleId: true,
                 serviceOrderId: true
             },
-            orderBy: { paidDate: 'desc' }
+            orderBy: { paidDate: 'desc' },
+            take: 5000 // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         // Buscar dados legados se solicitado
@@ -387,7 +400,8 @@ export class CardMachineService {
                     saleId: true,
                     serviceOrderId: true
                 },
-                orderBy: { paidDate: 'desc' }
+                orderBy: { paidDate: 'desc' },
+                take: 2000 // SECURITY: separate limit for legacy data
             });
         }
 

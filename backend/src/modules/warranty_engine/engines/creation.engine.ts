@@ -53,7 +53,7 @@ export class CreationEngine {
 
         const startDate = os.deliveredAt || new Date();
         const endDate = new Date(startDate);
-        endDate.setDate(endDate.getDate() + os.warrantyDays);
+        endDate.setUTCDate(endDate.getUTCDate() + os.warrantyDays);
 
         return await this.create(storeId, {
             type: 'SERVICE',

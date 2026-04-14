@@ -7,16 +7,22 @@ import { z } from 'zod';
 import { ExecutiveEngine } from '../engines/executive.engine.js';
 import { logger } from '../../../config/logger.js';
 
-// Schema de validação para períodos de relatório
+// Schema de validação para períodos de relatório (max 1 ano)
 const DateRangeSchema = z.object({
     start: z.string().datetime({ message: "Data inicial deve ser ISO datetime" }).optional(),
     end: z.string().datetime({ message: "Data final deve ser ISO datetime" }).optional()
 }).refine(data => {
     if (data.start && data.end) {
-        return new Date(data.start) <= new Date(data.end);
+        const start = new Date(data.start);
+        const end = new Date(data.end);
+        const maxRange = 365 * 24 * 60 * 60 * 1000; // 1 ano em ms
+        if (end.getTime() - start.getTime() > maxRange) {
+            return false;
+        }
+        return start <= end;
     }
     return true;
-}, { message: "Data inicial deve ser anterior ou igual à data final" });
+}, { message: "Data inicial deve ser anterior ou igual à data final e intervalo máximo é 1 ano" });
 
 export class ReportsController {
     static async getOverview(req: Request, res: Response) {
@@ -174,7 +180,8 @@ export class ReportsController {
 
     static async createAlert(req: Request, res: Response) {
         const authReq = req as AuthenticatedRequest;
-        const userId = authReq.user!.sub;
+        if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        const userId = authReq.user.sub;
         const data = await ReportsService.createAlert(authReq.storeId!, userId, req.body);
         res.status(201).json(data);
     }
@@ -195,7 +202,8 @@ export class ReportsController {
 
     static async createSchedule(req: Request, res: Response) {
         const authReq = req as AuthenticatedRequest;
-        const userId = authReq.user!.sub;
+        if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        const userId = authReq.user.sub;
         const data = await ReportsService.createSchedule(authReq.storeId!, userId, req.body);
         res.status(201).json(data);
     }
@@ -210,21 +218,24 @@ export class ReportsController {
     // --- Administrativo: Relatórios Salvos ---
     static async listSavedReports(req: Request, res: Response) {
         const authReq = req as AuthenticatedRequest;
-        const userId = authReq.user!.sub;
+        if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        const userId = authReq.user.sub;
         const data = await ReportsService.listSavedReports(authReq.storeId!, userId);
         res.json(data);
     }
 
     static async createSavedReport(req: Request, res: Response) {
         const authReq = req as AuthenticatedRequest;
-        const userId = authReq.user!.sub;
+        if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        const userId = authReq.user.sub;
         const data = await ReportsService.createSavedReport(authReq.storeId!, userId, req.body);
         res.status(201).json(data);
     }
 
     static async toggleFavorite(req: Request, res: Response) {
         const authReq = req as AuthenticatedRequest;
-        const userId = authReq.user!.sub;
+        if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        const userId = authReq.user.sub;
         const id = req.params.id as string;
         const { isFavorite } = req.body;
         const data = await ReportsService.toggleFavorite(authReq.storeId!, userId, id, isFavorite);
@@ -233,7 +244,8 @@ export class ReportsController {
 
     static async removeSavedReport(req: Request, res: Response) {
         const authReq = req as unknown as AuthenticatedRequest;
-        const userId = authReq.user!.sub;
+        if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+        const userId = authReq.user.sub;
         const id = req.params.id as string;
         await ReportsService.removeSavedReport(authReq.storeId!, userId, id);
         res.status(204).send();
@@ -272,7 +284,17 @@ export class ReportsController {
 
     static async exportPDF(req: Request, res: Response) {
         const authReq = req as unknown as AuthenticatedRequest;
-        const { type, startDate, endDate } = req.query as any;
+        const exportSchema = z.object({
+            type: z.enum(['financeiro', 'equipe', 'estoque', 'os']),
+            startDate: z.string().optional(),
+            endDate: z.string().optional(),
+        });
+        const parsed = exportSchema.safeParse(req.query);
+        if (!parsed.success) {
+            res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Parâmetros inválidos', details: parsed.error.issues } });
+            return;
+        }
+        const { type, startDate, endDate } = parsed.data;
         let data: any;
 
         if (type === 'financeiro') data = await ReportsService.getFinances(authReq.storeId!, startDate, endDate);
@@ -290,7 +312,17 @@ export class ReportsController {
 
     static async exportExcel(req: Request, res: Response) {
         const authReq = req as unknown as AuthenticatedRequest;
-        const { type, startDate, endDate } = req.query as any;
+        const exportSchema = z.object({
+            type: z.enum(['financeiro', 'equipe', 'estoque', 'os']),
+            startDate: z.string().optional(),
+            endDate: z.string().optional(),
+        });
+        const parsed = exportSchema.safeParse(req.query);
+        if (!parsed.success) {
+            res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Parâmetros inválidos', details: parsed.error.issues } });
+            return;
+        }
+        const { type, startDate, endDate } = parsed.data;
         let data: any;
 
         if (type === 'financeiro') data = await ReportsService.getFinances(authReq.storeId!, startDate, endDate);
@@ -320,7 +352,7 @@ export class ReportsController {
         const store = await prisma.store.findUnique({ where: { id: authReq.storeId! } });
 
         const pdfBuffer = await ReportExportService.generatePDF(
-            `Relatório Personalizado: ${config.module.toUpperCase()}`,
+            `Relatório Personalizado: ${(config.module || 'RELATORIO').toUpperCase()}`,
             reportData,
             'builder',
             {},
@@ -335,14 +367,51 @@ export class ReportsController {
     static async exportBuilderExcel(req: Request, res: Response) {
         const authReq = req as unknown as AuthenticatedRequest;
         const config = req.body;
-        const reportData = await ReportsService.generateDynamicReport(authReq.storeId!, config);
-        const title = `Relatório Personalizado: ${config.module.toUpperCase()}`;
-        const headers = config.fields.map((f: string) => ({ key: f, label: f.toUpperCase() }));
+        const title = `Relatório Personalizado: ${(config.module || 'RELATORIO').toUpperCase()}`;
+        const headers = (config.fields || []).map((f: string) => ({ key: f, label: f.toUpperCase() }));
 
-        const buffer = await ReportExportService.generateExcel(title, reportData.data, headers);
+        // Streaming: itera todas as páginas sem carregar tudo em memória
+        const { stream, endPromise } = await ReportExportService.createExcelStream(
+            title,
+            ReportsService.streamDynamicReport(authReq.storeId!, config),
+            headers
+        );
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-        res.setHeader('Content-Disposition', `attachment; filename=relatorio-builder-${new Date().getTime()}.xlsx`);
-        res.status(200).send(buffer);
+        res.setHeader('Content-Disposition', `attachment; filename=relatorio-builder-${Date.now()}.xlsx`);
+        res.status(200);
+        stream.pipe(res);
+        await endPromise;
+    }
+
+    // --- Streaming CSV para Builder ---
+    static async exportBuilderCSV(req: Request, res: Response) {
+        const authReq = req as unknown as AuthenticatedRequest;
+        const config = req.body;
+        const headers = (config.fields || []).map((f: string) => ({ key: f, label: f.toUpperCase() }));
+
+        res.setHeader('Content-Type', 'text/csv');
+        res.setHeader('Content-Disposition', `attachment; filename=relatorio-builder-${Date.now()}.csv`);
+        res.status(200);
+
+        // Stream header
+        const headerLine = headers.map((h: { key: string; label: string }) => `"${h.label}"`).join(',') + '\n';
+        res.write(headerLine);
+
+        // Stream cada batch de dados
+        for await (const batch of ReportsService.streamDynamicReport(authReq.storeId!, config)) {
+            const rows = Array.isArray(batch) ? batch : [batch];
+            for (const item of rows) {
+                const line = headers.map((h: { key: string; label: string }) => {
+                    const val = item[h.key];
+                    if (val === null || val === undefined) return '';
+                    const str = String(val).replace(/"/g, '""');
+                    return `"${str}"`;
+                }).join(',');
+                res.write(line + '\n');
+            }
+        }
+
+        res.end();
     }
 }

@@ -85,7 +85,8 @@ export class MetricsEngine {
                 client: { select: { name: true } },
                 scenarios: { where: { isRecommended: true }, take: 1 }
             },
-            orderBy: { updatedAt: 'desc' }
+            orderBy: { updatedAt: 'desc' },
+            take: 500, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         const columns = {

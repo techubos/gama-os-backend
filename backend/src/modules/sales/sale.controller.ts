@@ -50,8 +50,9 @@ export class SaleController {
     static async cancel(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const { SaleCancellationService } = await import('./sale-cancellation.service.js');
-            const sale = await SaleCancellationService.cancel(authReq.storeId!, req.params.id as string, authReq.user!.sub);
+            const sale = await SaleCancellationService.cancel(authReq.storeId!, req.params.id as string, authReq.user.sub);
 
             // TODO: Retirando log replicado, SaleCancellationService já cuida disso via Forensic Audit Interno
 
@@ -76,7 +77,7 @@ export class SaleController {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId!;
 
-            const sales = await SaleService.exportList(storeId, req.query);
+            const sales = await SaleService.exportList(storeId, req.query as any);
             const store = await prisma.store.findUnique({ where: { id: storeId } });
 
             const table = sales.map((sale: any) => ({
@@ -113,7 +114,7 @@ export class SaleController {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId!;
 
-            const sales = await SaleService.exportList(storeId, req.query);
+            const sales = await SaleService.exportList(storeId, req.query as any);
 
             const rows = sales.map((sale: any) => ({
                 number: sale.number,

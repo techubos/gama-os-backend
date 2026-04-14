@@ -52,7 +52,7 @@ class RealUserSimulationEngine {
                 data: {
                     name: `SimStore ${i} - ${this.testRunId}`,
                     slug: `sim-store-${i}-${Date.now()}` as string,
-                    planType: PlanType.ESCALA,
+                    plan: PlanType.ESCALA,
                     users: {
                         create: [
                             { name: 'Tech 1', email: `tech1_${i}_${Date.now()}@sim.com`, passwordHash: 'hash', role: 'TECHNICIAN' },

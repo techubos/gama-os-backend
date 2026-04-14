@@ -7,6 +7,7 @@ export class DeviceTradeInController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const input = createTradeInSchema.parse(req.body);
             const result = await DeviceTradeInService.create(authReq.storeId!, input);
             res.status(201).json({ success: true, data: result });

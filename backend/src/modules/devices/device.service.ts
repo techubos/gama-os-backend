@@ -1,6 +1,7 @@
 import { prisma } from '../../config/database.js';
 import { CreateDeviceInput, ListDevicesInput, UpdateDeviceInput } from './device.schemas.js';
 import { NotFoundError } from '../../utils/errors.js';
+import { Prisma } from '@prisma/client';
 
 export class DeviceService {
     static async create(storeId: string, input: CreateDeviceInput) {
@@ -28,27 +29,30 @@ export class DeviceService {
     }
 
     static async update(storeId: string, id: string, input: UpdateDeviceInput) {
-        const exists = await prisma.deviceUnit.findFirst({ where: { id, storeId } });
-        if (!exists) throw new NotFoundError('Aparelho');
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const exists = await tx.deviceUnit.findFirst({ where: { id, storeId } });
+            if (!exists) throw new NotFoundError('Aparelho');
 
-        return prisma.deviceUnit.update({
-            where: { id },
-            data: {
-                productId: input.productId ?? undefined,
-                brand: input.brand ?? undefined,
-                model: input.model ?? undefined,
-                color: input.color ?? undefined,
-                storage: input.storage ?? undefined,
-                imei: input.imei ?? undefined,
-                serialNumber: input.serialNumber ?? undefined,
-                photos: input.photos ?? undefined,
-                condition: input.condition ?? undefined,
-                status: input.status ?? undefined,
-                costPrice: input.costPrice ?? undefined,
-                salePrice: input.salePrice ?? undefined,
-                supplierId: input.supplierId ?? undefined,
-                notes: input.notes ?? undefined,
-            }
+            return tx.deviceUnit.update({
+                where: { id },
+                data: {
+                    productId: input.productId ?? undefined,
+                    brand: input.brand ?? undefined,
+                    model: input.model ?? undefined,
+                    color: input.color ?? undefined,
+                    storage: input.storage ?? undefined,
+                    imei: input.imei ?? undefined,
+                    serialNumber: input.serialNumber ?? undefined,
+                    photos: input.photos ?? undefined,
+                    condition: input.condition ?? undefined,
+                    status: input.status ?? undefined,
+                    costPrice: input.costPrice ?? undefined,
+                    salePrice: input.salePrice ?? undefined,
+                    supplierId: input.supplierId ?? undefined,
+                    notes: input.notes ?? undefined,
+                }
+            });
         });
     }
 

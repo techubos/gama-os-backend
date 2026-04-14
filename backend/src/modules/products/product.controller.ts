@@ -3,6 +3,7 @@ import { ProductService } from './product.service.js';
 import { AuditService } from '../../services/audit-service.js';
 import { AuthenticatedRequest } from '../../types/index.js';
 import { logger } from '../../config/logger.js';
+import { ListMovementsInput } from './product.schemas.js';
 
 export class ProductController {
     static async list(req: Request, res: Response, next: NextFunction) {
@@ -29,12 +30,13 @@ export class ProductController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const product = await ProductService.create(authReq.storeId!, req.body);
 
             // Audit
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'PRODUCT_CREATED',
                 module: 'products',
                 recordId: product.id,
@@ -62,6 +64,7 @@ export class ProductController {
     static async update(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
 
             // Pegar dados antigos para audit
             const previous = await ProductService.getById(authReq.storeId!, req.params.id as string);
@@ -71,7 +74,7 @@ export class ProductController {
             // Audit
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'PRODUCT_UPDATED',
                 module: 'products',
                 recordId: product.id,
@@ -89,18 +92,19 @@ export class ProductController {
     static async stockEntry(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
 
             const product = await ProductService.addStockEntry(
                 authReq.storeId!,
                 req.params.id as string,
-                authReq.user!.sub,
+                authReq.user.sub,
                 req.body
             );
 
             // Audit
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'STOCK_ENTRY',
                 module: 'products',
                 recordId: product.id,
@@ -121,7 +125,7 @@ export class ProductController {
                 page: Number(req.query.page) || 1,
                 limit: Number(req.query.limit) || 20,
                 productId: req.query.productId as string,
-                type: req.query.type as any,
+                type: req.query.type as ListMovementsInput['type'],
                 startDate: req.query.startDate as string,
                 endDate: req.query.endDate as string,
             });
@@ -146,7 +150,7 @@ export class ProductController {
             res.json({ success: true, data: result });
         } catch (error: any) {
             logger.error('getCriticalProducts error:', error);
-            res.status(500).json({ success: false, error: { message: error.message, code: 'CRITICAL_ERROR' } });
+            res.status(500).json({ success: false, error: { message: 'Erro interno do servidor', code: 'CRITICAL_ERROR' } });
         }
     }
 

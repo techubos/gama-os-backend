@@ -40,7 +40,8 @@ export class CashRegisterController {
                 throw new AppError('StoreId required', 400, 'STORE_ID_REQUIRED');
             }
             const storeId = authReq.storeId;
-            const operatorId = authReq.user!.sub;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const operatorId = authReq.user.sub;
 
             const current = await CashRegisterService.getCurrent(storeId, operatorId);
 
@@ -60,7 +61,8 @@ export class CashRegisterController {
                 throw new AppError('StoreId required', 400, 'STORE_ID_REQUIRED');
             }
             const storeId = authReq.storeId;
-            const operatorId = authReq.user!.sub;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const operatorId = authReq.user.sub;
 
             const warnings = await CashRegisterService.getPendingWarnings(storeId, operatorId);
 
@@ -80,7 +82,8 @@ export class CashRegisterController {
                 throw new AppError('StoreId required', 400, 'STORE_ID_REQUIRED');
             }
             const storeId = authReq.storeId;
-            const operatorId = authReq.user!.sub;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const operatorId = authReq.user.sub;
             const input = openCashRegisterSchema.parse(req.body);
 
             const cashRegister = await CashRegisterService.open(storeId, operatorId, input);
@@ -101,7 +104,8 @@ export class CashRegisterController {
                 throw new AppError('StoreId required', 400, 'STORE_ID_REQUIRED');
             }
             const storeId = authReq.storeId;
-            const operatorId = authReq.user!.sub;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const operatorId = authReq.user.sub;
             const input = addCashMovementSchema.parse(req.body);
 
             const movement = await CashRegisterService.addMovement(storeId, operatorId, input);
@@ -122,7 +126,8 @@ export class CashRegisterController {
                 throw new AppError('StoreId required', 400, 'STORE_ID_REQUIRED');
             }
             const storeId = authReq.storeId;
-            const operatorId = authReq.user!.sub;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const operatorId = authReq.user.sub;
             const input = closeCashRegisterSchema.parse(req.body);
 
             const closed = await CashRegisterService.close(storeId, operatorId, input);

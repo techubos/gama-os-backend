@@ -39,7 +39,7 @@ export class TaskService {
 
     static async list(storeId: string, filters: any = {}) {
         const page = Number(filters.page) || 1;
-        const limit = Number(filters.limit) || 20;
+        const limit = Math.min(Number(filters.limit) || 20, 100); // SECURITY: cap at 100 to prevent DoS
         const offset = (page - 1) * limit;
 
         const where: any = { storeId };
@@ -86,7 +86,9 @@ export class TaskService {
     }
 
     static async getToday(storeId: string, userId: string) {
-        const todayStr = new Date().toISOString().split('T')[0];
+        const now = new Date();
+        const localDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const todayStr = localDate.toISOString().split('T')[0];
 
         return this.list(storeId, {
             assigneeId: userId,
@@ -163,27 +165,33 @@ export class TaskService {
     }
 
     static async updateStatus(storeId: string, id: string, status: TaskStatus) {
-        const task = await prisma.task.findFirst({ where: { id, storeId } });
-        if (!task) throw new AppError('Tarefa não encontrada', 404);
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Move read inside transaction to prevent TOCTOU race
+            const task = await tx.task.findFirst({ where: { id, storeId } });
+            if (!task) throw new AppError('Tarefa não encontrada', 404);
 
-        return prisma.task.update({
-            where: { id },
-            data: {
-                status,
-                completedAt: status === 'COMPLETED' ? new Date() : null
-            },
-            include: {
-                assignee: { select: { id: true, name: true, photo: true } },
-            }
+            return tx.task.update({
+                where: { id, storeId }, // SECURITY: added storeId to WHERE
+                data: {
+                    status,
+                    completedAt: status === 'COMPLETED' ? new Date() : null
+                },
+                include: {
+                    assignee: { select: { id: true, name: true, photo: true } },
+                }
+            });
         });
     }
 
     static async delete(storeId: string, id: string) {
-        const task = await prisma.task.findFirst({ where: { id, storeId } });
-        if (!task) throw new AppError('Tarefa não encontrada', 404);
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Move read inside transaction to prevent TOCTOU race
+            const task = await tx.task.findFirst({ where: { id, storeId } });
+            if (!task) throw new AppError('Tarefa não encontrada', 404);
 
-        return prisma.task.delete({
-            where: { id }
+            return tx.task.delete({
+                where: { id, storeId } // SECURITY: added storeId to WHERE
+            });
         });
     }
 }

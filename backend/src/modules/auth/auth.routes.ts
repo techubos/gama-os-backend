@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import { AuthController } from './auth.controller.js';
+import { ForgotPasswordController } from './auth.forgot-password.controller.js';
 import { authenticate } from '../../middleware/auth.js';
 import { injectTenant } from '../../middleware/tenant.js';
 import { validateBody } from '../../middleware/validate.js';
-import { loginRateLimit, authLimiter, refreshLimiter } from '../../middleware/rate-limit.js';
-import { registerSchema, loginSchema } from './auth.schemas.js';
+import { loginRateLimit, authLimiter, refreshLimiter, publicLimiter } from '../../middleware/rate-limit.js';
+import { validateCsrfToken } from '../../middleware/csrf.js';
+import { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema } from './auth.schemas.js';
 
 const router = Router();
 
@@ -15,11 +17,13 @@ router.post(
     AuthController.register
 );
 
-// POST /auth/login — Login (com rate limit)
+// POST /auth/login — Login (com rate limit + CSRF protection)
+// CSRF: Agora protegido com Double-Submit Cookie Pattern
 router.post(
     '/login',
     loginRateLimit,
     validateBody(loginSchema),
+    validateCsrfToken,
     AuthController.login
 );
 
@@ -47,6 +51,43 @@ router.get(
     authenticate,
     injectTenant,
     AuthController.me
+);
+
+// ============================================
+// CSRF TOKEN (PÚBLICO — para proteção extra no login)
+// ============================================
+
+// GET /auth/csrf-token — Gera CSRF token público antes do login
+// Permite proteção CSRF mesmo em requests cross-origin para login
+router.get('/csrf-token', AuthController.getCsrfToken);
+
+// ============================================
+// PASSWORD RESET ROUTES (PÚBLICAS)
+// ============================================
+
+// POST /auth/forgot-password — Solicita email de reset
+// Rate limited para prevenir abuse (10/min per IP)
+router.post(
+    '/forgot-password',
+    authLimiter,
+    validateBody(forgotPasswordSchema),
+    ForgotPasswordController.requestReset
+);
+
+// GET /auth/reset-password/:token — Valida token de reset
+// Não requer rate limit pois token é único e não enumerável
+router.get(
+    '/reset-password/:token',
+    ForgotPasswordController.validateToken
+);
+
+// POST /auth/reset-password — Reseta senha com token válido
+// Rate limited para prevenir brute force do token
+router.post(
+    '/reset-password',
+    authLimiter,
+    validateBody(resetPasswordSchema),
+    ForgotPasswordController.resetPassword
 );
 
 export { router as authRoutes };

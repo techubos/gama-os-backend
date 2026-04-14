@@ -9,9 +9,9 @@ export class InventoryEngine {
         // 1. Valor total do estoque (Custo vs Venda)
         // Usamos queryRaw para somas decimais precisas se necessário, ou aggregate simples.
         const stats = await prisma.$queryRaw`
-            SELECT 
-                SUM(CAST("costPrice" AS FLOAT) * "stock") as "totalCost",
-                SUM(CAST("salePrice" AS FLOAT) * "stock") as "expectedRevenue"
+            SELECT
+                SUM(CAST("costPrice" AS NUMERIC(15,2)) * "stock") as "totalCost",
+                SUM(CAST("salePrice" AS NUMERIC(15,2)) * "stock") as "expectedRevenue"
             FROM "Product"
             WHERE "storeId" = ${storeId}
               AND "stock" > 0

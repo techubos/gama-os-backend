@@ -37,6 +37,7 @@ export class QuoteController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const quote = await QuoteService.create(authReq.storeId!, authReq.user.sub, req.body);
             res.status(201).json({ success: true, data: quote });
         } catch (error) {
@@ -92,6 +93,7 @@ export class QuoteController {
     static async convertToOrder(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const id = req.params.id as string;
             const { scenarioId } = req.body;
             const order = await QuoteService.convertToOrder(authReq.storeId!, id, authReq.user.sub, scenarioId);
@@ -142,7 +144,8 @@ export class QuoteController {
     static async getPublicQuote(req: Request, res: Response, next: NextFunction) {
         try {
             const id = req.params.id as string;
-            const quote = await QuoteService.getPublicQuote(id);
+            const token = req.query.token as string | undefined;
+            const quote = await QuoteService.getPublicQuote(id, token);
             res.json({ success: true, data: quote });
         } catch (error) {
             next(error);
@@ -152,8 +155,9 @@ export class QuoteController {
     static async approvePublicQuote(req: Request, res: Response, next: NextFunction) {
         try {
             const id = req.params.id as string;
-            const { scenarioId } = req.body;
-            const quote = await QuoteService.approvePublicQuote(id, scenarioId);
+            const { scenarioId, token } = req.body;
+            if (!token) return res.status(400).json({ success: false, error: 'Token é obrigatório' });
+            const quote = await QuoteService.approvePublicQuote(id, scenarioId, token);
             res.json({ success: true, data: quote, message: 'Orçamento aprovado com sucesso!' });
         } catch (error) {
             next(error);
@@ -163,8 +167,9 @@ export class QuoteController {
     static async rejectPublicQuote(req: Request, res: Response, next: NextFunction) {
         try {
             const id = req.params.id as string;
-            const { reason } = req.body;
-            const quote = await QuoteService.rejectPublicQuote(id, reason);
+            const { reason, token } = req.body;
+            if (!token) return res.status(400).json({ success: false, error: 'Token é obrigatório' });
+            const quote = await QuoteService.rejectPublicQuote(id, reason, token);
             res.json({ success: true, data: quote, message: 'Orçamento recusado.' });
         } catch (error) {
             next(error);
@@ -198,9 +203,6 @@ export class QuoteController {
         try {
             const authReq = req as AuthenticatedRequest;
             const { quoteId, scenarioId } = req.body;
-            if (!quoteId) {
-                return res.status(400).json({ success: false, message: 'quoteId é obrigatório' });
-            }
             const result = await QuoteService.validateConversion(authReq.storeId!, quoteId, scenarioId);
             res.json({ success: true, data: result });
         } catch (error) {

@@ -2,7 +2,7 @@ import { redis } from '../config/redis.js';
 import { logger } from '../config/logger.js';
 
 export class StoreCacheService {
-    private static readonly TTL_SECONDS = 60;
+    private static readonly TTL_SECONDS = 300; // 5 min — era 60s, muito curto
     private static readonly PREFIX = 'store:data:';
 
     /**

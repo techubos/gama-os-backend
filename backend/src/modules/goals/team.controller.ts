@@ -61,10 +61,6 @@ export class TeamController {
         const authReq = req as AuthenticatedRequest;
         const { month } = req.query;
 
-        if (!month) {
-            return res.status(400).json({ error: 'Mês é obrigatório (YYYY-MM)' });
-        }
-
         const ranking = await TeamService.getRanking(authReq.storeId, month as string);
         return res.json(ranking);
     }

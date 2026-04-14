@@ -161,7 +161,9 @@ export const ServiceOrderService = {
                 })
                 : [];
 
-            const productMap = new Map(productsForStock.map((p: any) => [p.id, p]));
+            const productMap = new Map<string, { salePrice: number }>(
+                productsForStock.map((p: any) => [p.id, p as { salePrice: number }])
+            );
 
             // VALIDAR PREÇOS contra product.salePrice (anti-manipulação)
             for (const item of items) {
@@ -246,7 +248,7 @@ export const ServiceOrderService = {
                         const qty = item.quantity || 1;
 
                         if (!(product as any).isOnDemand) {
-                            if ((product as any).stock < qty) {
+                            if ((product as any).stock < qty && !(product as any).allowNegative) {
                                 throw new AppError(`Estoque insuficiente - BLOQUEIO FORENSE (OS): ${(product as any).name}. Disponível: ${(product as any).stock}, Necessário: ${qty}`);
                             }
                         }
@@ -352,7 +354,9 @@ export const ServiceOrderService = {
                 const productsForPriceValidation = allProductIds.length > 0
                     ? await tx.product.findMany({ where: { id: { in: allProductIds }, storeId } })
                     : [];
-                const priceValidationMap = new Map(productsForPriceValidation.map((p: any) => [p.id, p]));
+                const priceValidationMap = new Map<string, { salePrice: number }>(
+                    productsForPriceValidation.map((p: any) => [p.id, p as { salePrice: number }])
+                );
 
                 // VALIDAR PREÇOS contra product.salePrice (anti-manipulação)
                 for (const item of newItemsList) {
@@ -401,7 +405,7 @@ export const ServiceOrderService = {
                         const product = await tx.product.findFirst({ where: { id: productId, storeId } });
 
                         if (product) {
-                            if (!product.isOnDemand && product.stock < neededQty) {
+                            if (!product.isOnDemand && product.stock < neededQty && !product.allowNegative) {
                                 throw new AppError(`Estoque insuficiente: ${product.name}. Necessário: ${neededQty}, Disponível: ${product.stock}`);
                             }
 
@@ -494,7 +498,8 @@ export const ServiceOrderService = {
 
             // CRITICAL: Acquire row-level lock to prevent race conditions
             // Ensures serialized access to this service order during status updates
-            await tx.$executeRaw`SELECT 1 FROM service_orders WHERE id = ${id} FOR UPDATE`;
+            // NOTE: storeId must be in WHERE to prevent IDOR — lock must be tenant-scoped
+            await tx.$executeRaw`SELECT 1 FROM service_orders WHERE id = ${id} AND "storeId" = ${storeId} FOR UPDATE`;
 
             // Capture for post-transaction use
             postTxData = {
@@ -506,11 +511,15 @@ export const ServiceOrderService = {
             await PeriodService.validatePeriodOpen(storeId, existing.createdAt);
 
             // CRITICAL: Validate status transition INSIDE the transaction
-            // State machine: OPEN -> IN_REPAIR -> WAITING_PICKUP -> DELIVERED
-            // Or any status -> CANCELLED (but only valid from certain states)
+            // Complete state machine covering all 9 OS statuses
+            // Any status -> CANCELLED is always allowed
             const validTransitions: Record<string, string[]> = {
-                'OPEN': ['IN_REPAIR', 'CANCELLED', 'WAITING_PICKUP'],
-                'IN_REPAIR': ['WAITING_PICKUP', 'CANCELLED'],
+                'OPEN': ['IN_ANALYSIS', 'IN_REPAIR', 'WAITING_APPROVAL', 'WAITING_PART', 'QUALITY_CHECK', 'WAITING_PICKUP', 'CANCELLED'],
+                'IN_ANALYSIS': ['WAITING_APPROVAL', 'IN_REPAIR', 'CANCELLED'],
+                'WAITING_APPROVAL': ['IN_REPAIR', 'CANCELLED'],
+                'IN_REPAIR': ['WAITING_PART', 'QUALITY_CHECK', 'WAITING_PICKUP', 'CANCELLED'],
+                'WAITING_PART': ['IN_REPAIR', 'QUALITY_CHECK', 'WAITING_PICKUP', 'CANCELLED'],
+                'QUALITY_CHECK': ['WAITING_PICKUP', 'IN_REPAIR', 'CANCELLED'],
                 'WAITING_PICKUP': ['DELIVERED', 'CANCELLED'],
                 'DELIVERED': [],
                 'CANCELLED': []
@@ -537,6 +546,9 @@ export const ServiceOrderService = {
 
                 updateData.lostAt = existing.lostAt || new Date();
                 updateData.rejectionReason = input.notes && isValidLossReason(input.notes) ? input.notes : 'OTHER';
+                // ✅ CRITICAL: Reset paidAmount and paymentStatus so cancelled OS doesn't show as partially paid
+                updateData.paidAmount = 0;
+                updateData.paymentStatus = 'PENDING';
 
                 const items = existing.serviceItems;
                 for (const item of items) {
@@ -602,7 +614,7 @@ export const ServiceOrderService = {
             if (input.status === 'WAITING_PICKUP') {
                 // Check if any stock movement exists for this OS at all (idempotency for entire operation)
                 const existingMovements = await tx.stockMovement.findFirst({
-                    where: { referenceId: id, type: 'OS' }
+                    where: { referenceId: id, type: 'OS', storeId } // SECURITY: added storeId
                 });
 
                 if (existingMovements) {
@@ -654,7 +666,7 @@ export const ServiceOrderService = {
 
                         // Update product stock
                         await tx.product.update({
-                            where: { id: item.productId },
+                            where: { id: item.productId, storeId }, // SECURITY: added storeId to prevent cross-tenant stock manipulation
                             data: {
                                 stock: { decrement: item.quantity },
                             },
@@ -920,7 +932,13 @@ export const ServiceOrderService = {
             await StoreDailyMetricService.recordTransaction(tx, storeId, 'IN', netAmount);
 
             if (order.technicianId) {
-                const profitAmount = netAmount - (order.partsCost > 0 ? (netAmount / order.totalAmount) * order.partsCost : 0);
+                // ✅ CORRIGIDO: Para partial payments, technician earnsonly on their labor portion.
+                // Não deduzimos partsCost de pagamentos parciais (é proporcional e conflituoso).
+                // Para full payments (last payment), deduzimos partsCost para calcular profit real.
+                const willFullyPay = (paidAgg._sum.amount ?? 0) + input.amount >= order.totalAmount;
+                const profitAmount = willFullyPay
+                    ? Math.max(0, Math.floor(netAmount - order.partsCost))
+                    : netAmount; // Partial: commission on full net (technician earns on their work)
                 await CommissionEngine.generate(tx as any, {
                     storeId,
                     userId: order.technicianId,
@@ -928,7 +946,7 @@ export const ServiceOrderService = {
                     serviceOrderId: order.id,
                     grossAmount: input.amount,
                     netAmount: netAmount,
-                    profitAmount: Math.floor(profitAmount)
+                    profitAmount
                 });
             }
 

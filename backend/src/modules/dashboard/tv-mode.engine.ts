@@ -20,9 +20,10 @@ export class TvModeEngine {
      * Incluye: Vendas, Financeiro, OS, Estoque
      */
     static async getTvModeData(storeId: string) {
+        // 100% UTC — evita drift de timezone em produção
         const now = new Date();
-        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const startOfDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+        const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
 
         const [
             todaySales,
@@ -40,27 +41,31 @@ export class TvModeEngine {
             this.getRecentServiceOrders(storeId, 5),
         ]);
 
+        // Engines retornam valores em reais — multiplicar de volta para centavos para o frontend
+        // O frontend usa formatCurrency(val/100), então enviamos centavos
+        const toCents = (v: number) => Math.round(v * 100);
+
         return {
             timestamp: now.toISOString(),
             storeId,
             sales: {
                 today: {
-                    revenue: todaySales.totalRevenue,
-                    ticketMedio: todaySales.ticketMedio,
+                    revenue: toCents(todaySales.totalRevenue),
+                    ticketMedio: toCents(todaySales.ticketMedio),
                     count: todaySales.totalSales,
                 },
                 month: {
-                    revenue: monthSales.totalRevenue,
-                    ticketMedio: monthSales.ticketMedio,
+                    revenue: toCents(monthSales.totalRevenue),
+                    ticketMedio: toCents(monthSales.ticketMedio),
                     count: monthSales.totalSales,
                     growth: monthSales.growth,
                 },
             },
             finances: {
                 month: {
-                    totalIn: finances.totalIn,
-                    totalOut: finances.totalOut,
-                    netBalance: finances.netBalance,
+                    totalIn: toCents(finances.totalIn),
+                    totalOut: toCents(finances.totalOut),
+                    netBalance: toCents(finances.netBalance),
                     growth: finances.growth,
                 },
             },
@@ -88,24 +93,29 @@ export class TvModeEngine {
      * Retorna métricas simplificadas para display em tela cheia
      */
     static async getTvModeMetrics(storeId: string) {
+        const now = new Date();
+        const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
+
         const [
-            todaySales,
+            monthlySales,
             finances,
             osStats,
         ] = await Promise.all([
-            SalesEngine.getSalesOverview(storeId),
-            FinancesEngine.getFinancesOverview(storeId),
-            OSEngine.getOSStats(storeId),
+            SalesEngine.getSalesOverview(storeId, startOfMonth.toISOString(), now.toISOString()),
+            FinancesEngine.getFinancesOverview(storeId, startOfMonth.toISOString(), now.toISOString()),
+            OSEngine.getOSStats(storeId, startOfMonth.toISOString(), now.toISOString()),
         ]);
 
+        const toCents = (v: number) => Math.round(v * 100);
+
         return {
-            timestamp: new Date().toISOString(),
-            revenue: todaySales.totalRevenue,
-            ticketMedio: todaySales.ticketMedio,
-            totalSales: todaySales.totalSales,
-            totalIn: finances.totalIn,
-            totalOut: finances.totalOut,
-            netBalance: finances.netBalance,
+            timestamp: now.toISOString(),
+            revenue: toCents(monthlySales.totalRevenue),
+            ticketMedio: toCents(monthlySales.ticketMedio),
+            totalSales: monthlySales.totalSales,
+            totalIn: toCents(finances.totalIn),
+            totalOut: toCents(finances.totalOut),
+            netBalance: toCents(finances.netBalance),
             osTotal: osStats.total,
             osCompleted: osStats.completedCount,
             osPending: osStats.pending,
@@ -140,7 +150,7 @@ export class TvModeEngine {
             id: o.id,
             osNumber: o.osNumber,
             status: o.status,
-            totalAmount: Math.round(Number(o.totalAmount) / 100),
+            totalAmount: Math.round(Number(o.totalAmount)),
             createdAt: o.createdAt,
             clientName: o.client?.name || 'Cliente',
             technicianName: o.technician?.name || 'Técnico',

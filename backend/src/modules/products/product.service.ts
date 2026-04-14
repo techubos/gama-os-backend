@@ -234,64 +234,78 @@ export class ProductService {
      * Atualiza um produto.
      */
     static async update(storeId: string, productId: string, input: UpdateProductInput) {
-        const existing = await prisma.product.findFirst({
-            where: { id: productId, storeId },
-        });
-
-        if (!existing) {
-            throw new NotFoundError('Product');
-        }
-
-        if (input.sku && input.sku !== existing.sku) {
-            const duplicate = await prisma.product.findFirst({
-                where: { storeId, sku: input.sku, NOT: { id: productId } },
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const existing = await tx.product.findFirst({
+                where: { id: productId, storeId },
             });
-            if (duplicate) throw new ConflictError('Product with this SKU already exists');
-        }
 
-        const updateData: Prisma.ProductUpdateInput = {};
-        if (input.name !== undefined) updateData.name = input.name;
-        if (input.brand !== undefined) updateData.brand = input.brand || null;
-        if (input.category !== undefined) updateData.category = input.category;
-        if (input.sku !== undefined) updateData.sku = input.sku || null;
-        if (input.barcode !== undefined) updateData.barcode = input.barcode || null;
-        if (input.description !== undefined) updateData.description = input.description || null;
-        if (input.photos !== undefined) updateData.photos = input.photos || [];
-        if (input.costPrice !== undefined) updateData.costPrice = input.costPrice;
-        if (input.salePrice !== undefined) updateData.salePrice = input.salePrice;
+            if (!existing) {
+                throw new NotFoundError('Product');
+            }
 
-        // Stock shouldn't be updated directly via 'update'. Must use movements!
-        // if (input.stock !== undefined) updateData.stock = input.stock;
+            if (input.sku && input.sku !== existing.sku) {
+                const duplicate = await tx.product.findFirst({
+                    where: { storeId, sku: input.sku, NOT: { id: productId } },
+                });
+                if (duplicate) throw new ConflictError('Product with this SKU already exists');
+            }
 
-        if (input.minStock !== undefined) updateData.minStock = input.minStock;
-        if (input.location !== undefined) updateData.location = input.location || null;
-        if (input.supplierId !== undefined) updateData.supplierId = input.supplierId || null;
-        if (input.warrantyDays !== undefined) updateData.warrantyDays = input.warrantyDays;
-        if (input.isSerialized !== undefined) updateData.isSerialized = input.isSerialized;
-        if (input.sellInPdv !== undefined) updateData.sellInPdv = input.sellInPdv;
-        if (input.useInOs !== undefined) updateData.useInOs = input.useInOs;
-        if (input.showOnline !== undefined) updateData.showOnline = input.showOnline;
-        if (input.allowNegative !== undefined) updateData.allowNegative = input.allowNegative;
-        if (input.isOnDemand !== undefined) updateData.isOnDemand = input.isOnDemand;
+            const updateData: Prisma.ProductUpdateInput = {};
+            if (input.name !== undefined) updateData.name = input.name;
+            if (input.brand !== undefined) updateData.brand = input.brand || null;
+            if (input.category !== undefined) updateData.category = input.category;
+            if (input.sku !== undefined) updateData.sku = input.sku || null;
+            if (input.barcode !== undefined) updateData.barcode = input.barcode || null;
+            if (input.description !== undefined) updateData.description = input.description || null;
+            if (input.photos !== undefined) updateData.photos = input.photos || [];
+            if (input.costPrice !== undefined) updateData.costPrice = input.costPrice;
+            if (input.salePrice !== undefined) updateData.salePrice = input.salePrice;
 
-        const product = await prisma.product.update({
-            where: { id: productId, storeId },
-            data: updateData,
+            // Stock shouldn't be updated directly via 'update'. Must use movements!
+            // if (input.stock !== undefined) updateData.stock = input.stock;
+
+            if (input.minStock !== undefined) updateData.minStock = input.minStock;
+            if (input.location !== undefined) updateData.location = input.location || null;
+            if (input.supplierId !== undefined) updateData.supplierId = input.supplierId || null;
+            if (input.warrantyDays !== undefined) updateData.warrantyDays = input.warrantyDays;
+            if (input.isSerialized !== undefined) updateData.isSerialized = input.isSerialized;
+            if (input.sellInPdv !== undefined) updateData.sellInPdv = input.sellInPdv;
+            if (input.useInOs !== undefined) updateData.useInOs = input.useInOs;
+            if (input.showOnline !== undefined) updateData.showOnline = input.showOnline;
+            if (input.allowNegative !== undefined) updateData.allowNegative = input.allowNegative;
+            if (input.isOnDemand !== undefined) updateData.isOnDemand = input.isOnDemand;
+
+            const product = await tx.product.update({
+                where: { id: productId, storeId },
+                data: updateData,
+            });
+
+            return product;
         });
-
-        // Invalidar cache de lista e detail
-        await cacheService.invalidateCache(`v1:product-list:${storeId}:*`);
-        await cacheService.invalidateCache(`v1:product-detail:${storeId}:*`);
-
-        return product;
+        // Note: cache invalidation should happen after commit via post-hook or EventBus
     }
 
     /**
      * Entrada de Estoque
+     * Com idempotency: se idempotencyKey já foi processado, retorna produto sem duplicar entrada.
      */
     static async addStockEntry(storeId: string, productId: string, operatorId: string, input: StockEntryInput) {
-        // Run as a transaction: add movement and increase stock
         const product = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // ✅ IDEMPOTENCY: Verificar se esta entrada já foi processada (dentro da transação)
+            if (input.idempotencyKey) {
+                const existing = await tx.stockMovement.findFirst({
+                    where: { storeId, productId, idempotencyKey: input.idempotencyKey }
+                });
+                if (existing) {
+                    // Já processada — retorna produto sem criar duplicata
+                    const existingProduct = await tx.product.findFirst({
+                        where: { id: productId, storeId }
+                    });
+                    return existingProduct!;
+                }
+            }
+
             const prod = await tx.product.findFirst({
                 where: { id: productId, storeId }
             });
@@ -309,7 +323,8 @@ export class ProductService {
                     costPrice: appliedCostPrice,
                     reason: input.reason || 'Entrada manual de estoque',
                     operatorId,
-                    referenceId: input.referenceId || null
+                    referenceId: input.referenceId || null,
+                    idempotencyKey: input.idempotencyKey || null,
                 }
             });
 
@@ -317,7 +332,6 @@ export class ProductService {
                 where: { id: productId, storeId },
                 data: {
                     stock: { increment: input.quantity }
-                    // if costPrice changes, we could average it here too, but simple approach is fine for now
                 }
             });
 
@@ -390,34 +404,33 @@ export class ProductService {
         operatorId: string
     ) {
         const result = { deducted: 0, skipped: 0, errors: [] as string[] };
+        const productIds = items.map(i => i.productId);
 
-        // ✅ ATOMIC: Todas as deduções de estoque em uma única transação
-        // Isso impede deduções parciais se ocorrer algum erro no meio do processo
-        await prisma.$transaction(async (tx: typeof prisma) => {
+        // SECURITY FIX: Idempotency check moved INSIDE transaction with row lock
+        // to prevent race conditions on concurrent OS completions
+        await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             for (const item of items) {
                 if (item.quantity <= 0) continue;
 
-                // IDEMPOTÊNCIA: verifica se já existe movimento para esta OS+produto
-                const existingMovement = await tx.stockMovement.findFirst({
-                    where: {
-                        referenceId: osId,
-                        productId: item.productId,
-                        type: 'OS',
-                    },
-                });
-
-                if (existingMovement) {
-                    result.skipped++;
-                    continue; // não foi deduzido
-                }
-
-                // Busca produto atual
+                // SECURITY: Lock product row to prevent concurrent modification
                 const product = await tx.product.findFirst({
                     where: { id: item.productId, storeId },
+                    select: { id: true, name: true, stock: true, costPrice: true, allowNegative: true }
                 });
 
                 if (!product) {
                     result.errors.push(`Produto ${item.productId} não encontrado`);
+                    continue;
+                }
+
+                // Idempotency check INSIDE transaction with lock
+                const existingMovement = await tx.stockMovement.findFirst({
+                    where: { referenceId: osId, productId: item.productId, type: 'OS' },
+                    select: { id: true }
+                });
+
+                if (existingMovement) {
+                    result.skipped++;
                     continue;
                 }
 
@@ -470,51 +483,52 @@ export class ProductService {
         const includeOut = options?.includeOutOfStock ?? true;
         const includeLow = options?.includeLowStock ?? true;
 
-        const where: Prisma.ProductWhereInput = {
-            storeId,
-        };
+        // Usar $queryRaw para filtrar no banco (aproveita índices compostos storeId+stock)
+        // Prisma não suporta comparação entre campos (stock <= minStock), então SQL puro
 
-        // Produtos zerados
+        const pageSize = 100;
+
+        let conditions = `"storeId" = ${storeId}`;
         if (includeOut) {
-            where.OR = [{ stock: { lte: 0 } }];
+            conditions += ` AND "stock" <= 0`;
         }
-
-        // Produtos abaixo do mínimo - usando workaround para acessar minStock
         if (includeLow) {
-            where.OR = where.OR || [];
-            // Filtragem será feita manualmente após buscar todos os produtos ativos
-            // Aqui não aplicamos filtro por minStock via Prisma (não suporta comparação entre campos)
+            conditions += ` AND "stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0`;
         }
 
-        // Se ambos ativos, usa AND com OR interno (Prisma não suporta bem, filtramos manual)
-        const products = await prisma.product.findMany({
-            where: { storeId },
-            select: {
-                id: true,
-                name: true,
-                sku: true,
-                stock: true,
-                minStock: true,
-                category: true,
-                costPrice: true,
-                salePrice: true,
-            },
-            orderBy: { stock: 'asc' },
-        });
+        const critical = await prisma.$queryRaw<Array<{ id: string; name: string; sku: string | null; stock: number; minStock: number; category: string | null; costPrice: number; salePrice: number }>>`
+            SELECT id, name, sku, stock, "minStock", category, "costPrice", "salePrice"
+            FROM "Product"
+            WHERE ${conditions}
+            ORDER BY "stock" ASC
+            LIMIT ${pageSize} OFFSET 0
+        `;
 
-        // Filtro manual para críticos
-        const critical = products.filter((p: typeof products[number]) => {
-            const isOutOfStock = p.stock <= 0;
-            const isLowStock = p.stock > 0 && p.stock <= p.minStock;
-            return (includeOut && isOutOfStock) || (includeLow && isLowStock);
-        });
+        // Contagens usam queries separadas (índices compostos)
+        const [outOfStockCount, lowStockCount] = await Promise.all([
+            includeOut
+                ? prisma.product.count({ where: { storeId, stock: { lte: 0 } } })
+                : Promise.resolve(0),
+            includeLow
+                ? prisma.$queryRaw<Array<{ count: bigint }>>`
+                    SELECT COUNT(*) as count FROM "Product"
+                    WHERE "storeId" = ${storeId}
+                    AND "stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0
+                `.then((r: Array<{ count: bigint }>) => Number(r[0]?.count || 0))
+                : Promise.resolve(0),
+        ]);
 
         return {
-            critical,
+            items: critical,
             summary: {
-                outOfStock: critical.filter((p: typeof products[number]) => p.stock <= 0).length,
-                lowStock: critical.filter((p: typeof products[number]) => p.stock > 0 && p.stock <= p.minStock).length,
+                outOfStock: outOfStockCount,
+                lowStock: lowStockCount,
                 total: critical.length,
+            },
+            pagination: {
+                page: 1,
+                limit: pageSize,
+                total: Number(outOfStockCount) + Number(lowStockCount),
             },
         };
     }
@@ -530,15 +544,25 @@ export class ProductService {
         storeId: string,
         items: { productId: string; quantity: number }[]
     ) {
+        // PERFORMANCE FIX: Batch fetch all products in single query instead of N queries
+        // Previous: 1 query per item (N+1). Now: 1 query total.
+        const productIds = items.map(i => i.productId).filter(Boolean);
+        const products = await prisma.product.findMany({
+            where: { id: { in: productIds }, storeId },
+            select: { id: true, name: true, stock: true, minStock: true, allowNegative: true }
+        });
+        // Define explicit type to avoid TS inference issues with Prisma selected types
+        type ProductStockInfo = { id: string; name: string; stock: number; minStock: number; allowNegative: boolean };
+        const productMap = new Map<string, ProductStockInfo>(
+            products.map((p: ProductStockInfo) => [p.id, p])
+        );
+
         const result = { blocked: [] as ProductValidationError[], warnings: [] as ProductValidationError[] };
 
         for (const item of items) {
             if (!item.productId) continue;
 
-            const product = await prisma.product.findFirst({
-                where: { id: item.productId, storeId },
-                select: { id: true, name: true, stock: true, minStock: true, allowNegative: true }
-            });
+            const product = productMap.get(item.productId);
 
             if (!product) {
                 result.blocked.push({

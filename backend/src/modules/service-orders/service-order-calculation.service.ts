@@ -15,21 +15,46 @@ export class ServiceOrderCalculationService {
 
     /**
      * Calcula detalhes de um pagamento (Zero cálculos no front!)
+     * Se machineId for fornecido, usa taxas reais do DB. Caso contrário, rates genéricos.
      */
     static async calculatePayment(storeId: string, input: CalculatePaymentInput) {
         // storeId disponível para logging/futura validação de tarifas por loja
-        logger.debug(`[calculatePayment] storeId=${storeId} method=${input.method} amount=${input.amount}`);
-        const rates: Record<string, number> = {
-            CASH: 0,
-            PIX: 0.0099,
-            DEBIT_CARD: 0.0149,
-            CREDIT_CARD: 0.0289,
-            INSTALLMENT: 0.0499,
-            OTHER: 0,
-        };
+        logger.debug(`[calculatePayment] storeId=${storeId} method=${input.method} amount=${input.amount} machineId=${input.machineId}`);
 
-        const rate = rates[input.method] || 0;
-        const fees = Math.round(input.amount * rate);
+        let feePercentage = 0;
+        let fixedFee = 0;
+
+        // ✅ USA CardMachine real se machineId fornecido (igual ao addPayment)
+        if (input.machineId && ['CREDIT_CARD', 'DEBIT_CARD'].includes(input.method)) {
+            const { CardMachineService } = await import('../card-machines/card-machine.service.js');
+            const machine = await CardMachineService.getById(storeId, input.machineId);
+
+            fixedFee = Number(machine.fixedFee) || 0;
+            if (input.method === 'DEBIT_CARD') {
+                feePercentage = Number(machine.debitFee) || 0;
+            } else {
+                const installmentFees = (machine.installmentFees as Record<string, number>) || {};
+                feePercentage = installmentFees[input.installments?.toString()]
+                    || Number(machine.credit1xFee)
+                    || 0;
+            }
+            if (machine.hasAutoAdvance) {
+                feePercentage += Number(machine.advanceFee) || 0;
+            }
+        } else {
+            // Fallback: rates genéricos (só se machineId não fornecido)
+            const rates: Record<string, number> = {
+                CASH: 0,
+                PIX: 0.0099,
+                DEBIT_CARD: 0.0149,
+                CREDIT_CARD: 0.0289,
+                INSTALLMENT: 0.0499,
+                OTHER: 0,
+            };
+            feePercentage = rates[input.method] || 0;
+        }
+
+        const fees = Math.round(input.amount * feePercentage) + fixedFee;
 
         let finalAmount = input.amount;
         let netAmount = input.amount - fees;

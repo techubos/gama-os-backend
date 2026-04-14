@@ -39,8 +39,8 @@ const worker = new Worker(
                 return { processed: 0 };
             }
 
-            const trialIds = expiredTrials.map((t) => t.id);
-            const storeIds = expiredTrials.map((t) => t.storeId);
+            const trialIds = expiredTrials.map((t: any) => t.id);
+            const storeIds = expiredTrials.map((t: any) => t.storeId);
 
             // Atualiza todos para EXPIRED em uma transação atômica
             await prisma.$transaction([

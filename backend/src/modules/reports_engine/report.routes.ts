@@ -38,6 +38,7 @@ router.get('/export/excel', asyncHandler(ReportsController.exportExcel));
 router.post('/builder/generate', asyncHandler(ReportsController.generateBuilderReport));
 router.post('/builder/export/pdf', asyncHandler(ReportsController.exportBuilderPDF));
 router.post('/builder/export/excel', asyncHandler(ReportsController.exportBuilderExcel));
+router.post('/builder/export/csv', asyncHandler(ReportsController.exportBuilderCSV));
 router.get('/builder/saved', microCache(10), asyncHandler(ReportsController.listSavedReports));
 router.post('/builder/saved', asyncHandler(ReportsController.createSavedReport));
 router.patch('/builder/saved/:id/favorite', asyncHandler(ReportsController.toggleFavorite));

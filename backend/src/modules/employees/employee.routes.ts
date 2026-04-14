@@ -5,6 +5,8 @@ import { requirePermission } from '../../middleware/permissions.js';
 import { injectTenant as requireTenant } from '../../middleware/tenant.js';
 import { requireFeature } from '../../middleware/plan-guard.middleware.js';
 import { microCache } from '../../middleware/cache.middleware.js';
+import { validateBody } from '../../middleware/validate.js';
+import { createCommissionRuleSchema, updateCommissionRuleSchema } from './employee.schemas.js';
 
 const router = Router();
 
@@ -47,8 +49,8 @@ router.get('/:id/commissions', requirePermission('employees:read'), EmployeeCont
 
 // Regras de Comissão (Configurações)
 router.get('/commission-rules', requirePermission('employees:read'), EmployeeController.getCommissionRules);
-router.post('/commission-rules', requirePermission('employees:write'), EmployeeController.createCommissionRule);
-router.put('/commission-rules/:id', requirePermission('employees:write'), EmployeeController.updateCommissionRule);
+router.post('/commission-rules', requirePermission('employees:write'), validateBody(createCommissionRuleSchema), EmployeeController.createCommissionRule);
+router.put('/commission-rules/:id', requirePermission('employees:write'), validateBody(updateCommissionRuleSchema), EmployeeController.updateCommissionRule);
 
 
 

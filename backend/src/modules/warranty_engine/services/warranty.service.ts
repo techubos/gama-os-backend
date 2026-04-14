@@ -104,15 +104,18 @@ export class WarrantyService {
     }
 
     static async updateStatus(storeId: string, id: string, status: WarrantyStatus, notes?: string) {
-        const warranty = await prisma.warranty.findFirst({ where: { id, storeId } });
-        if (!warranty) throw new AppError('Garantia não encontrada', 404);
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const warranty = await tx.warranty.findFirst({ where: { id, storeId } });
+            if (!warranty) throw new AppError('Garantia não encontrada', 404);
 
-        return await prisma.warranty.update({
-            where: { id, storeId },
-            data: {
-                status,
-                notes: notes ? `${warranty.notes ? warranty.notes + '\n\n' : ''}${new Date().toISOString()}: ${notes}` : warranty.notes
-            }
+            return await tx.warranty.update({
+                where: { id, storeId },
+                data: {
+                    status,
+                    notes: notes ? `${warranty.notes ? warranty.notes + '\n\n' : ''}${new Date().toISOString()}: ${notes}` : warranty.notes
+                }
+            });
         });
     }
 
@@ -136,7 +139,7 @@ export class WarrantyService {
         }
 
         const now = new Date();
-        const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+        const oneYearAgo = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), now.getUTCDate()));
 
         // Buscar garantias ativas e histórico (últimos 12 meses)
         const warranties = await prisma.warranty.findMany({
@@ -146,6 +149,7 @@ export class WarrantyService {
                 createdAt: { gte: oneYearAgo }
             },
             orderBy: { createdAt: 'desc' },
+            take: 100, // SECURITY: hard limit (1 year + 100 is reasonable max)
             include: {
                 product: { select: { id: true, name: true } },
                 serviceOrder: { 

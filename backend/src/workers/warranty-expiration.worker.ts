@@ -2,9 +2,11 @@ import { Worker } from "bullmq";
 import { redisConnection } from "../lib/queue";
 import { ExpirationEngine } from "../modules/warranty_engine/engines/expiration.engine";
 import { logger } from "../config/logger.js";
+import { prisma } from "../config/database.js";
 
 /**
  * Worker para processamento de expiração de garantias
+ * SECURITY: Processa loja por loja para garantir isolamento de tenant
  */
 const worker = new Worker(
     "warranty-expiration",
@@ -12,11 +14,20 @@ const worker = new Worker(
         logger.info(`[WORKER] Iniciando job ${job.id}: ${job.name}`);
 
         try {
-            // Processa expirações para todas as lojas (storeId = undefined)
-            const count = await ExpirationEngine.processExpirations();
+            // SECURITY: Buscar todas as lojas ativas e processar cada uma com storeId obrigatório
+            const stores = await prisma.store.findMany({
+                where: { isActive: true },
+                select: { id: true }
+            });
 
-            logger.info(`[WORKER] Job ${job.id} concluído. Garantias expiradas: ${count}`);
-            return { processed: count };
+            let totalCount = 0;
+            for (const store of stores) {
+                const count = await ExpirationEngine.processExpirations(store.id);
+                totalCount += count;
+            }
+
+            logger.info(`[WORKER] Job ${job.id} concluído. Garantias expiradas: ${totalCount} em ${stores.length} lojas`);
+            return { processed: totalCount, stores: stores.length };
         } catch (error) {
             logger.error(`[WORKER] Erro no job ${job.id}:`, error);
             throw error;

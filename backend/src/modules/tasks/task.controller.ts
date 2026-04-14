@@ -14,7 +14,8 @@ export class TaskController {
     static async getToday(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
-            const result = await TaskService.getToday(authReq.storeId!, authReq.user!.sub);
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const result = await TaskService.getToday(authReq.storeId!, authReq.user.sub);
             res.json({ success: true, data: result });
         } catch (error) { next(error); }
     }
@@ -22,7 +23,8 @@ export class TaskController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
-            const result = await TaskService.create(authReq.storeId!, authReq.user!.sub, req.body);
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
+            const result = await TaskService.create(authReq.storeId!, authReq.user.sub, req.body);
             res.status(201).json({ success: true, data: result });
         } catch (error) { next(error); }
     }
@@ -30,6 +32,7 @@ export class TaskController {
     static async updateStatus(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const { status } = req.body;
             const result = await TaskService.updateStatus(authReq.storeId!, req.params.id as string, status);
             res.json({ success: true, data: result });
@@ -39,6 +42,7 @@ export class TaskController {
     static async delete(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             await TaskService.delete(authReq.storeId!, req.params.id as string);
             res.status(204).send();
         } catch (error) { next(error); }

@@ -57,7 +57,8 @@ export class FinanceCommissionService {
                     action: 'CRITICAL_COMMISSION_REFUND_REQUIRED',
                     createdAt: { gte: start, lte: end }
                 },
-                select: { recordId: true, userId: true, metadata: true }
+                select: { recordId: true, userId: true, metadata: true },
+                take: 500, // SECURITY: hard limit to prevent unbounded query DoS
             })
         ]);
 
@@ -295,6 +296,7 @@ export class FinanceCommissionService {
                 commission: { select: { id: true, saleId: true, serviceOrderId: true } },
             },
             orderBy: { createdAt: 'desc' },
+            take: 500, // SECURITY: hard limit to prevent unbounded query DoS
         }) as Array<{
             id: string;
             storeId: string;
@@ -368,17 +370,18 @@ export class FinanceCommissionService {
             timestamp: new Date().toISOString()
         });
 
-        const adjustment = await prisma.commissionAdjustment.findFirst({
-            where: { id: adjustmentId, storeId, status: 'PENDING_ADJUSTMENT' },
-        });
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const adjustment = await tx.commissionAdjustment.findFirst({
+                where: { id: adjustmentId, storeId, status: 'PENDING_ADJUSTMENT' },
+            });
 
-        if (!adjustment) {
-            throw new Error('Pendente de ajuste não encontrada ou já resolvida');
-        }
+            if (!adjustment) {
+                throw new AppError('Pendente de ajuste não encontrada ou já resolvida', 404, 'ADJUSTMENT_NOT_FOUND');
+            }
 
-        const newStatus = resolution.action === 'ADJUST' ? 'ADJUSTED' : 'DISMISSED';
+            const newStatus = resolution.action === 'ADJUST' ? 'ADJUSTED' : 'DISMISSED';
 
-        const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             // Update the adjustment
             const updated = await tx.commissionAdjustment.update({
                 where: { id: adjustmentId },
@@ -390,12 +393,17 @@ export class FinanceCommissionService {
                 },
             });
 
-            // If ADJUST action, also cancel the original commission and optionally create a new one
+            // If ADJUST action, cancel the original commission
             if (resolution.action === 'ADJUST') {
-                // Cancel the original paid commission
                 await tx.commission.update({
                     where: { id: adjustment.commissionId },
                     data: { status: 'CANCELLED' },
+                });
+            } else {
+                // If DISMISS action, restore commission to PENDING (adjustment was invalid — commission resumes workflow)
+                await tx.commission.update({
+                    where: { id: adjustment.commissionId },
+                    data: { status: 'PENDING' },
                 });
             }
 
@@ -421,7 +429,5 @@ export class FinanceCommissionService {
 
             return updated;
         });
-
-        return result;
     }
 }

@@ -20,14 +20,20 @@ export class OperationalController {
 
     /**
      * Update OS status/technician via Kanban drag-and-drop
+     * SECURITY: Extract userId from auth request to maintain audit trail
      */
     static async updateKanban(req: Request, res: Response) {
         try {
             const { id } = req.params as { id: string };
             const { status, technicianId } = req.body;
             const storeId = (req as any).storeId;
+            const userId = (req as any).user?.sub; // SECURITY: capture userId for audit
 
-            const updated = await ServiceOrderService.updateKanbanStatus(storeId, id as string, status, technicianId);
+            if (!userId) {
+                return res.status(401).json({ error: 'Unauthorized' });
+            }
+
+            const updated = await ServiceOrderService.updateKanbanStatus(storeId, id as string, userId, status, technicianId);
 
             return res.json(updated);
         } catch (error: any) {

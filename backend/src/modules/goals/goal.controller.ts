@@ -15,7 +15,7 @@ export class GoalController {
             res.json({ success: true, data });
         } catch (error) {
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, error: error.message });
+                res.status(error.statusCode).json({ success: false, error: 'Erro interno ao processar requisição' });
             } else {
                 res.status(500).json({ success: false, error: 'Erro interno ao listar metas' });
             }
@@ -40,7 +40,7 @@ export class GoalController {
             res.json({ success: true, data });
         } catch (error) {
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, error: error.message });
+                res.status(error.statusCode).json({ success: false, error: 'Erro interno ao processar requisição' });
             } else {
                 res.status(500).json({ success: false, error: 'Erro interno ao buscar meta' });
             }
@@ -50,15 +50,16 @@ export class GoalController {
     static async create(req: Request, res: Response) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const input = createGoalSchema.parse(req.body);
-            const data = await GoalService.create(authReq.storeId!, input, authReq.user!.sub);
+            const data = await GoalService.create(authReq.storeId!, input, authReq.user.sub);
             res.status(201).json({ success: true, data });
         } catch (error) {
             if (error instanceof Error && error.name === 'ZodError') {
                 return res.status(400).json({ success: false, error: (error as ZodError).errors });
             }
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, error: error.message });
+                res.status(error.statusCode).json({ success: false, error: 'Erro interno ao processar requisição' });
             } else {
                 res.status(500).json({ success: false, error: 'Erro interno ao criar meta' });
             }
@@ -68,15 +69,16 @@ export class GoalController {
     static async update(req: Request, res: Response) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const input = updateGoalSchema.parse(req.body);
-            const data = await GoalService.update(authReq.storeId!, req.params.id as string, input, authReq.user!.sub);
+            const data = await GoalService.update(authReq.storeId!, req.params.id as string, input, authReq.user.sub);
             res.json({ success: true, data });
         } catch (error) {
             if (error instanceof Error && error.name === 'ZodError') {
                 return res.status(400).json({ success: false, error: (error as ZodError).errors });
             }
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, error: error.message });
+                res.status(error.statusCode).json({ success: false, error: 'Erro interno ao processar requisição' });
             } else {
                 res.status(500).json({ success: false, error: 'Erro interno ao atualizar meta' });
             }
@@ -90,7 +92,7 @@ export class GoalController {
             res.json({ success: true, data });
         } catch (error) {
             if (error instanceof AppError) {
-                res.status(error.statusCode).json({ success: false, error: error.message });
+                res.status(error.statusCode).json({ success: false, error: 'Erro interno ao processar requisição' });
             } else {
                 res.status(500).json({ success: false, error: 'Erro interno ao calcular progresso de meta' });
             }

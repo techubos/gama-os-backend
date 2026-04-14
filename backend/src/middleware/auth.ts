@@ -8,21 +8,91 @@ import { logger } from '../config/logger.js';
 
 /**
  * Local cache for revoked tokens as fallback when Redis is unavailable.
- * Uses a Map with TTL to auto-expire entries and prevent unbounded growth.
- * This provides fail-closed behavior for token revocation.
+ * Uses a bounded LRU-style Map to prevent unbounded memory growth.
+ * SECURITY: fail-closed behavior when Redis is down.
+ *
+ * Bounded cache: max LOCAL_CACHE_MAX_SIZE entries (10k = 10k stores worst case)
+ * When full, oldest entries are evicted to make room for new ones.
  */
-const localRevokedTokens = new Map<string, number>();
+const LOCAL_CACHE_MAX_SIZE = 10000; // Max 10k stores worst case
 const LOCAL_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes TTL for local cache entries
 
-// Cleanup expired entries periodically
-const CLEANUP_INTERVAL_MS = 60 * 1000;
-setInterval(() => {
-    const now = Date.now();
-    for (const [jti, expiry] of localRevokedTokens.entries()) {
-        if (now > expiry) {
-            localRevokedTokens.delete(jti);
+// LRU-style bounded cache: OrderedMap for O(1) insert/delete and eviction
+class BoundedTokenCache {
+    private cache = new Map<string, number>();
+    private accessOrder: string[] = []; // Track LRU order
+
+    set(key: string, expiry: number): void {
+        const now = Date.now();
+
+        // If key exists, update and move to end (most recently used)
+        if (this.cache.has(key)) {
+            this.cache.set(key, expiry);
+            this.accessOrder = this.accessOrder.filter(k => k !== key);
+            this.accessOrder.push(key);
+            return;
+        }
+
+        // Evict oldest entries if at capacity (LRU eviction)
+        while (this.cache.size >= LOCAL_CACHE_MAX_SIZE) {
+            const oldest = this.accessOrder.shift();
+            if (oldest) {
+                this.cache.delete(oldest);
+            }
+        }
+
+        // Add new entry
+        this.cache.set(key, expiry);
+        this.accessOrder.push(key);
+    }
+
+    get(key: string): number | undefined {
+        const expiry = this.cache.get(key);
+        if (!expiry) return undefined;
+
+        // If expired, remove and return undefined
+        if (Date.now() > expiry) {
+            this.cache.delete(key);
+            this.accessOrder = this.accessOrder.filter(k => k !== key);
+            return undefined;
+        }
+
+        // Move to end (most recently used) for LRU
+        this.accessOrder = this.accessOrder.filter(k => k !== key);
+        this.accessOrder.push(key);
+        return expiry;
+    }
+
+    has(key: string): boolean {
+        return this.get(key) !== undefined;
+    }
+
+    // Cleanup expired entries (called periodically)
+    cleanup(): void {
+        const now = Date.now();
+        const toDelete: string[] = [];
+        for (const [key, expiry] of this.cache.entries()) {
+            if (now > expiry) {
+                toDelete.push(key);
+            }
+        }
+        for (const key of toDelete) {
+            this.cache.delete(key);
+            this.accessOrder = this.accessOrder.filter(k => k !== key);
         }
     }
+
+    get size(): number {
+        return this.cache.size;
+    }
+}
+
+const localRevokedTokens = new BoundedTokenCache();
+const CLEANUP_INTERVAL_MS = 60 * 1000;
+
+// Cleanup expired entries periodically (also trims if needed)
+setInterval(() => {
+    localRevokedTokens.cleanup();
 }, CLEANUP_INTERVAL_MS);
 
 export const authenticate = async (

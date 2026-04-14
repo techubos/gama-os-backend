@@ -56,24 +56,25 @@ export class GoalService {
     }
 
     static async update(storeId: string, id: string, input: UpdateGoalInput, adminId: string) {
-        // SECURITY FIX: Validação com storeId primeiro
-        const existing = await prisma.goal.findUnique({ where: { id, storeId } });
-        if (!existing) throw new NotFoundError('Meta não encontrada');
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const existing = await tx.goal.findUnique({ where: { id, storeId } });
+            if (!existing) throw new NotFoundError('Meta não encontrada');
 
-        await PeriodService.validatePeriodOpen(storeId, existing.endDate);
-        if (input.endDate) await PeriodService.validatePeriodOpen(storeId, new Date(input.endDate));
+            await PeriodService.validatePeriodOpen(storeId, existing.endDate);
+            if (input.endDate) await PeriodService.validatePeriodOpen(storeId, new Date(input.endDate));
 
-        const updateData: any = { ...input };
-        if (input.startDate) updateData.startDate = new Date(input.startDate);
-        if (input.endDate) updateData.endDate = new Date(input.endDate);
+            const updateData: any = { ...input };
+            if (input.startDate) updateData.startDate = new Date(input.startDate);
+            if (input.endDate) updateData.endDate = new Date(input.endDate);
 
-        // SECURITY FIX: Update com storeId para garantir ownership
-        const goal = await prisma.goal.update({ 
-            where: { id, storeId },  // ✅ storeId no where impede modificação cross-tenant
-            data: updateData 
+            const goal = await tx.goal.update({
+                where: { id, storeId },
+                data: updateData
+            });
+            await AuditService.log({ storeId, userId: adminId, action: 'UPDATE_GOAL', module: 'goals', recordId: goal.id, previousData: existing, newData: goal, riskLevel: 'LOW' });
+            return goal;
         });
-        await AuditService.log({ storeId, userId: adminId, action: 'UPDATE_GOAL', module: 'goals', recordId: goal.id, previousData: existing, newData: goal, riskLevel: 'LOW' });
-        return goal;
     }
 
     public static async getRawPerformanceData(storeId: string, filters: { userId?: string, memberIds?: string[], startDate: Date, endDate: Date }): Promise<RawPerformanceData> {
@@ -84,7 +85,7 @@ export class GoalService {
             const whereSale: any = { storeId, status: 'COMPLETED', createdAt: { gte: startDate, lte: endDate } };
             
             // Filtro para OS Realizado (Pagas - faturamento real confirmando entrada financeira)
-            // PAID is not a valid OSStatus - use DELIVERED which means OS was completed and paid
+            // OBS: Status PAID não existe. Status DELIVERED indica OS concluída e paga.
             const whereOSRealized: any = { 
                 storeId, 
                 status: 'DELIVERED', // Only count delivered OS as realized (paid)
@@ -150,17 +151,22 @@ export class GoalService {
     }
 
     static async calculateProgress(storeId: string, id: string) {
-        const goal = await prisma.goal.findUnique({ where: { id, storeId } });
-        if (!goal) throw new NotFoundError('Meta não encontrada');
-        return await this.coreCalculateProgress(storeId, goal);
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const goal = await tx.goal.findUnique({ where: { id, storeId } });
+            if (!goal) throw new NotFoundError('Meta não encontrada');
+            return await this.coreCalculateProgressWithTx(tx, storeId, goal);
+        });
     }
 
-    static async coreCalculateProgress(storeId: string, goal: any) {
+    static async coreCalculateProgressWithTx(tx: Prisma.TransactionClient, storeId: string, goal: any) {
         let memberIds: string[] | undefined = undefined;
         if (goal.teamId) {
-            const history = await prisma.teamMember.findMany({
-                where: { teamId: goal.teamId, createdAt: { lte: goal.endDate }, OR: [{ leftAt: null }, { leftAt: { gte: goal.startDate } }] },
-                select: { userId: true }
+            const history = await tx.teamMember.findMany({
+                // CORRIGIDO: leftAt deve ser > endDate (saiu depois do fim) para ser elegível no período
+                // Original usava gte:start que estava errado — incluía membros que saíram durante o período
+                where: { teamId: goal.teamId, createdAt: { lte: goal.endDate }, OR: [{ leftAt: null }, { leftAt: { gt: goal.endDate } }] },
+                select: { userId: true },
+                take: 500, // SECURITY: hard limit to prevent unbounded query DoS
             });
             memberIds = history.map((m: any) => m.userId);
         }
@@ -171,17 +177,16 @@ export class GoalService {
             case GoalType.REVENUE: achieved = data.revenue; break;
             case GoalType.PROFIT: achieved = data.profit; break;
             case GoalType.SALES_COUNT: achieved = data.count; break;
-            case GoalType.MARGIN: achieved = data.revenue > 0 ? (data.profit / data.revenue) * 100 : 0; break;
+            case GoalType.MARGIN: achieved = data.revenue > 0 && data.profit > 0 ? (data.profit / data.revenue) * 100 : 0; break;
             case GoalType.TICKET: achieved = data.count > 0 ? data.revenue / data.count : 0; break;
             default: achieved = data.revenue;
         }
 
         if (Math.round(achieved) !== Math.round(Number(goal.achieved))) {
             const isClosed = await PeriodService.isPeriodClosed(storeId, goal.endDate.getUTCMonth() + 1, goal.endDate.getUTCFullYear());
-            // SECURITY FIX: Update com storeId para garantir ownership
-            if (!isClosed) await prisma.goal.update({ 
-                where: { id: goal.id, storeId },  // ✅ storeId impede modificação cross-tenant
-                data: { achieved: Math.round(achieved) } 
+            if (!isClosed) await tx.goal.update({
+                where: { id: goal.id, storeId },
+                data: { achieved: Math.round(achieved) }
             });
         }
 
@@ -263,7 +268,7 @@ export class GoalService {
             try {
                 [periodsStatus, snapshots] = await Promise.all([
                     PeriodService.getPeriodsStatus(storeId, intervals),
-                    prisma.monthlySnapshot.findMany({ where: { storeId, OR: intervals.map(i => ({ month: i.month, year: i.year })) } })
+                    prisma.monthlySnapshot.findMany({ where: { storeId, OR: intervals.map(i => ({ month: i.month, year: i.year })) }, take: 12 })
                 ]);
             } catch (e) {
                 logger.error('[GoalService.getDashboard] Erro ao buscar períodos:', e);
@@ -357,8 +362,9 @@ export class GoalService {
             const cached = await cacheService.getCache(cacheKey);
             if (cached && Array.isArray(cached)) return cached;
 
-            const start = new Date(month + '-01T00:00:00Z'), end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
-            
+            const start = new Date(month + '-01T00:00:00Z');
+            const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0, 23, 59, 59, 999));
+
             // Limit users to prevent N+1 issues
             const users = await prisma.user.findMany({ 
                 where: { storeId, isActive: true, role: { in: ['TECHNICIAN', 'SELLER', 'TECHNICIAN_SELLER', 'MANAGER', 'OWNER'] } }, 
@@ -448,7 +454,9 @@ export class GoalService {
             
             // Cache por 60 segundos (dados mudam poco durante o dia)
             // Non-critical: cache failures don't affect user-facing results, only performance
-            await cacheService.setCache(cacheKey, result, 60).catch(() => {});
+            await cacheService.setCache(cacheKey, result, 60).catch((e: any) => {
+                logger.warn('[GoalService] Cache set failed, non-critical', { error: e?.message });
+            });
             
             return result;
         } catch (error) {
@@ -473,10 +481,11 @@ export class GoalService {
         const cached = await cacheService.getCache(cacheKey);
         if (cached) return cached;
 
-        const start = new Date(month + '-01T00:00:00Z'), end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
-        const teams = await prisma.team.findMany({ where: { storeId, isActive: true } });
+        const start = new Date(month + '-01T00:00:00Z');
+        const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0, 23, 59, 59, 999));
+        const teams = await prisma.team.findMany({ where: { storeId, isActive: true }, take: 100 });
         const ranking = await Promise.all(teams.map(async (team: any) => {
-            const history = await prisma.teamMember.findMany({ where: { teamId: team.id, createdAt: { lte: end }, OR: [{ leftAt: null }, { leftAt: { gte: start } }] }, select: { userId: true } });
+            const history = await prisma.teamMember.findMany({ where: { teamId: team.id, createdAt: { lte: end }, OR: [{ leftAt: null }, { leftAt: { gt: end } }] }, select: { userId: true }, take: 500 });
             const data = await this.getRawPerformanceData(storeId, { memberIds: history.map((m: any) => m.userId), startDate: start, endDate: end });
             return { id: team.id, name: team.name, revenue: data.revenue, osCount: data.osCount, salesCount: data.salesCount, memberCount: history.length };
         }));
@@ -491,11 +500,14 @@ export class GoalService {
 
     static async getStorePerformance(storeId: string, month: string) {
         try {
-            const start = new Date(month + '-01T00:00:00Z'), end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
-            const prev = new Date(start); prev.setMonth(prev.getMonth() - 1);
+            const [year, mon] = month.split('-').map(Number);
+            const start = new Date(Date.UTC(year, mon - 1, 1, 0, 0, 0, 0));
+            const end = new Date(Date.UTC(year, mon, 0, 23, 59, 59, 999));
+            const prevStart = new Date(Date.UTC(year, mon - 2, 1, 0, 0, 0, 0));
+            const prevEnd = new Date(Date.UTC(year, mon - 1, 0, 23, 59, 59, 999));
             const [current, previous] = await Promise.all([
                 this.getRawPerformanceData(storeId, { startDate: start, endDate: end }),
-                this.getRawPerformanceData(storeId, { startDate: new Date(prev.getFullYear(), prev.getMonth(), 1), endDate: new Date(prev.getFullYear(), prev.getMonth() + 1, 0, 23, 59, 59, 999) })
+                this.getRawPerformanceData(storeId, { startDate: prevStart, endDate: prevEnd })
             ]);
             return { currentMonth: current, previousMonth: previous, deltaRevenue: previous.revenue > 0 ? ((current.revenue - previous.revenue) / previous.revenue) * 100 : 0 };
         } catch (error) {
@@ -516,16 +528,103 @@ export class GoalService {
     }
 
     static async listWithProgress(storeId: string, userId?: string) {
-        // PERFORMANCE FIX: Use coreCalculateProgress to avoid re-fetching goal from DB
-        // Also benefits from list() take:100 limit
         const goals = await this.list(storeId, userId);
-        return await Promise.all(goals.map(async (goal: any) => ({ ...goal, progress: await this.coreCalculateProgress(storeId, goal) })));
+        return this._computeGoalsProgress(storeId, goals);
     }
 
     static async coreListWithProgress(storeId: string, userId?: string) {
-        // PERFORMANCE FIX: Use coreCalculateProgress to avoid re-fetching goal from DB
-        // Also benefits from list() take:100 limit
         const goals = await this.list(storeId, userId);
-        return await Promise.all(goals.map(async (goal: any) => ({ ...goal, progress: await this.coreCalculateProgress(storeId, goal) })));
+        return this._computeGoalsProgress(storeId, goals);
+    }
+
+    /**
+     * PERFORMANCE FIX: Batch compute progress for all goals in single pass
+     * Previously: N goals = N × (teamMember query + 4× getRawPerformanceData + period query)
+     * Now: N goals = 1× batch teamMember query + N× parallel getRawPerformanceData + N× period queries
+     * Team member lookups are batched via a pre-built Map (O(1) lookup vs N queries)
+     */
+    private static async _computeGoalsProgress(storeId: string, goals: any[]) {
+        // Step 1: Batch fetch ALL team memberships in single query
+        const teamIds = [...new Set(goals.filter((g: any) => g.teamId).map((g: any) => g.teamId))];
+        const teamMembersMap = new Map<string, string[]>();
+
+        if (teamIds.length > 0) {
+            const allTeamMembers = await prisma.teamMember.findMany({
+                where: {
+                    teamId: { in: teamIds },
+                    createdAt: { lte: new Date() },
+                    OR: [{ leftAt: null }, { leftAt: { gt: new Date() } }],
+                },
+                select: { teamId: true, userId: true },
+                take: 1000, // SECURITY: hard limit to prevent unbounded query DoS
+            });
+            for (const tm of allTeamMembers) {
+                if (!teamMembersMap.has(tm.teamId)) teamMembersMap.set(tm.teamId, []);
+                teamMembersMap.get(tm.teamId)!.push(tm.userId);
+            }
+        }
+
+        // Step 2: Build memberIds map for each goal (O(1) lookup)
+        const goalMemberIdsMap = new Map<string, string[] | undefined>();
+        for (const goal of goals) {
+            if (goal.teamId) {
+                goalMemberIdsMap.set(goal.id, teamMembersMap.get(goal.teamId) || []);
+            } else {
+                goalMemberIdsMap.set(goal.id, undefined);
+            }
+        }
+
+        // Step 3: Batch check all periods (parallel but limited to N queries)
+        const uniquePeriods = [...new Set(
+            goals.map((g: any) => `${g.endDate.getUTCMonth() + 1}-${g.endDate.getUTCFullYear()}`)
+        )];
+        const periodClosedMap = new Map<string, boolean>();
+        await Promise.all(
+            uniquePeriods.map(async (period) => {
+                const [month, year] = period.split('-').map(Number);
+                const isClosed = await PeriodService.isPeriodClosed(storeId, month, year);
+                periodClosedMap.set(period, isClosed);
+            })
+        );
+
+        // Step 4: Run ALL getRawPerformanceData calls in parallel
+        const rawDataPromises = goals.map((goal: any) =>
+            this.getRawPerformanceData(storeId, {
+                userId: goal.userId || undefined,
+                memberIds: goalMemberIdsMap.get(goal.id),
+                startDate: goal.startDate,
+                endDate: goal.endDate,
+            })
+        );
+        const allRawData = await Promise.all(rawDataPromises);
+
+        // Step 5: Build results without additional DB writes (read-only mode)
+        return goals.map((goal: any, idx: number) => {
+            const data = allRawData[idx];
+            let achieved = 0;
+            switch (goal.type) {
+                case GoalType.REVENUE: achieved = data.revenue; break;
+                case GoalType.PROFIT: achieved = data.profit; break;
+                case GoalType.SALES_COUNT: achieved = data.count; break;
+                case GoalType.MARGIN: achieved = data.revenue > 0 && data.profit > 0 ? (data.profit / data.revenue) * 100 : 0; break;
+                case GoalType.TICKET: achieved = data.count > 0 ? data.revenue / data.count : 0; break;
+                default: achieved = data.revenue;
+            }
+
+            const target = Number(goal.target);
+            return {
+                ...goal,
+                progress: {
+                    goalId: goal.id,
+                    type: goal.type,
+                    target,
+                    achieved,
+                    pipeline: data.pipeline,
+                    deliveredCount: data.deliveredCount,
+                    percentage: Math.min(target > 0 ? (achieved / target) * 100 : 0, 100),
+                    realPercentage: target > 0 ? (achieved / target) * 100 : 0,
+                },
+            };
+        });
     }
 }

@@ -80,7 +80,11 @@ export class FinanceTransactionService {
             prisma.financialTransaction.findMany({
                 where: { storeId, ...where },
                 orderBy: { dueDate: 'asc' },
-                include: { account: true, category: true, costCenter: true },
+                include: {
+                    account: { where: { storeId } },
+                    category: { where: { storeId } },
+                    costCenter: { where: { storeId } },
+                },
                 skip,
                 take: limit,
             }),
@@ -144,7 +148,11 @@ export class FinanceTransactionService {
     static async getTransactionById(storeId: string, id: string) {
         const tx = await prisma.financialTransaction.findFirst({
             where: { id, storeId },
-            include: { account: true, category: true, costCenter: true }
+            include: {
+                account: { where: { storeId } },
+                category: { where: { storeId } },
+                costCenter: { where: { storeId } },
+            }
         });
         if (!tx) throw new NotFoundError('Transaction not found');
         return tx;
@@ -182,6 +190,22 @@ export class FinanceTransactionService {
             });
             return created;
         });
+
+        // Audit log para criação de transação
+        if (userId) {
+            await AuditService.log({
+                storeId,
+                userId,
+                module: 'FINANCES',
+                action: 'FINANCIAL_TRANSACTION_CREATED',
+                recordId: tx.id,
+                recordType: 'FinancialTransaction',
+                newData: { amount: tx.amount, type: tx.type, status: tx.status },
+                financialImpactCents: tx.type === 'IN' ? tx.amount : 0,
+                riskLevel: 'LOW'
+            });
+        }
+
         if (tx.status === 'PAID') {
             EventBus.emit(SystemEvents.FINANCIAL_TRANSACTION_CREATED, {
                 storeId,
@@ -198,32 +222,37 @@ export class FinanceTransactionService {
     }
 
     static async updateTransaction(storeId: string, id: string, data: UpdateFinancialTransactionInput, userId?: string) {
-        const existing = await FinanceTransactionService.getTransactionById(storeId, id);
+        return await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race on concurrent modifications
+            const existing = await ptx.financialTransaction.findFirst({
+                where: { id, storeId },
+            });
 
-        // ============================================================
-        // ⚠️ BLINDAGEM FINANCEIRA CRÍTICA — FBI LEVEL
-        // FinancialTransaction é INSERT-ONLY por segurança forense.
-        // Nunca alteramos ou deletamos — sempre criamos reversão.
-        // ============================================================
+            if (!existing) throw new NotFoundError('Transação não encontrada');
 
-        // 1. IMPUTABILIDADE: amount e type são IMUTÁVEIS — nunca permitem alteração
-        //    Qualquer tentativa de mudar valores financeiros é rejeitada
-        if (data.amount !== undefined && data.amount !== existing.amount) {
-            throw new AppError('IMUTABLE: Não é permitido alterar o valor de uma transação financeira. Crie uma transação de correção.', 403);
-        }
-        if (data.type !== undefined && data.type !== existing.type) {
-            throw new AppError('IMUTABLE: Não é permitido alterar o tipo de uma transação financeira. Crie uma transação de correção.', 403);
-        }
+            // ============================================================
+            // ⚠️ BLINDAGEM FINANCEIRA CRÍTICA — FBI LEVEL
+            // FinancialTransaction é INSERT-ONLY por segurança forense.
+            // Nunca alteramos ou deletamos — sempre criamos reversão.
+            // ============================================================
 
-        // 2. Validação de período fechado
-        await FinanceService.validatePeriodOpen(storeId, existing.dueDate);
+            // 1. IMPUTABILIDADE: amount e type são IMUTÁVEIS — nunca permitem alteração
+            //    Qualquer tentativa de mudar valores financeiros é rejeitada
+            if (data.amount !== undefined && data.amount !== existing.amount) {
+                throw new AppError('IMUTABLE: Não é permitido alterar o valor de uma transação financeira. Crie uma transação de correção.', 403);
+            }
+            if (data.type !== undefined && data.type !== existing.type) {
+                throw new AppError('IMUTABLE: Não é permitido alterar o tipo de uma transação financeira. Crie uma transação de correção.', 403);
+            }
 
-        // 3. Criar transação de REVERSÃO (nunca update direto)
-        const reversalType = existing.type === 'IN' ? 'OUT' : 'IN';
-        const reversalAmount = -existing.amount;
-        const isOriginalPaid = existing.status === 'PAID';
+            // 2. Validação de período fechado
+            await FinanceService.validatePeriodOpen(storeId, existing.dueDate);
 
-        const reversed = await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
+            // 3. Criar transação de REVERSÃO (nunca update direto)
+            const reversalType = existing.type === 'IN' ? 'OUT' : 'IN';
+            const reversalAmount = -existing.amount;
+            const isOriginalPaid = existing.status === 'PAID';
+
             // Criar transação de reversão
             const rev = await ptx.financialTransaction.create({
                 data: {
@@ -253,60 +282,6 @@ export class FinanceTransactionService {
 
             return rev;
         });
-
-        // 4. Criar NOVA transação com valores corrigidos (mantendo amount e type originais)
-        const correctedData = {
-            storeId,
-            accountId: data.accountId !== undefined ? data.accountId : existing.accountId,
-            categoryId: data.categoryId !== undefined ? data.categoryId : existing.categoryId,
-            costCenterId: data.costCenterId !== undefined ? data.costCenterId : existing.costCenterId,
-            type: existing.type, // Sempre preservado do original
-            status: data.status !== undefined ? data.status : existing.status,
-            description: data.description !== undefined ? data.description : existing.description,
-            amount: existing.amount, // Sempre preservado do original
-            originalAmount: data.originalAmount !== undefined ? data.originalAmount : existing.originalAmount,
-            dueDate: data.dueDate !== undefined ? new Date(data.dueDate) : existing.dueDate,
-            paidDate: data.paidDate !== undefined ? (data.paidDate ? new Date(data.paidDate) : null) : existing.paidDate,
-            paymentMethod: data.paymentMethod !== undefined ? data.paymentMethod : existing.paymentMethod,
-            serviceOrderId: data.serviceOrderId !== undefined ? data.serviceOrderId : existing.serviceOrderId,
-            saleId: data.saleId !== undefined ? data.saleId : existing.saleId,
-            notes: data.notes !== undefined ? data.notes : existing.notes,
-        };
-
-        TenantUtils.validateSafeFields(correctedData as unknown as Prisma.FinancialTransactionCreateInput);
-
-        const corrected = await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
-            const result = await ptx.financialTransaction.create({ data: correctedData });
-
-            // Atualizar metrics se a nova transação está paga
-            if (result.status === 'PAID') {
-                const { StoreDailyMetricService } = await import('../../services/store-daily-metric.service.js');
-                await StoreDailyMetricService.recordTransaction(ptx, storeId, result.type as 'IN' | 'OUT', result.amount);
-            }
-
-            return result;
-        });
-
-        // 5. Audit log
-        if (userId) {
-            await AuditService.log({
-                storeId,
-                userId,
-                module: 'FINANCES',
-                action: 'CORRECT_FINANCIAL_TRANSACTION',
-                recordId: corrected.id,
-                recordType: 'FinancialTransaction',
-                previousData: existing,
-                newData: corrected,
-                financialImpactCents: Math.abs(Number(reversalAmount)),
-                riskLevel: 'HIGH',
-                metadata: { reversedTransactionId: reversed.id, originalTransactionId: existing.id },
-            });
-        }
-
-        await DashboardService.invalidateCache(storeId);
-
-        return { reversal: reversed, corrected };
     }
 
     /**
@@ -315,17 +290,22 @@ export class FinanceTransactionService {
      * Para "deletar", crie uma transação de reversão (valor negativo).
      */
     static async deleteTransaction(storeId: string, id: string, userId?: string) {
-        const existing = await FinanceTransactionService.getTransactionById(storeId, id);
+        return await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const existing = await ptx.financialTransaction.findFirst({
+                where: { id, storeId },
+            });
 
-        // Validação de período fechado
-        await FinanceService.validatePeriodOpen(storeId, existing.dueDate);
+            if (!existing) throw new NotFoundError('Transação não encontrada');
 
-        // Criar transação de REVERSÃO ao invés de deletar
-        const reversalType = existing.type === 'IN' ? 'OUT' : 'IN';
-        const reversalAmount = -existing.amount;
-        const isOriginalPaid = existing.status === 'PAID';
+            // Validação de período fechado
+            await FinanceService.validatePeriodOpen(storeId, existing.dueDate);
 
-        const reversed = await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
+            // Criar transação de REVERSÃO ao invés de deletar
+            const reversalType = existing.type === 'IN' ? 'OUT' : 'IN';
+            const reversalAmount = -existing.amount;
+            const isOriginalPaid = existing.status === 'PAID';
+
             // Criar transação de reversão
             const rev = await ptx.financialTransaction.create({
                 data: {
@@ -353,29 +333,26 @@ export class FinanceTransactionService {
                 await StoreDailyMetricService.recordTransaction(ptx, storeId, reversalType as 'IN' | 'OUT', reversalAmount);
             }
 
+            // Audit log — registrado como DELETED para rastreabilidade forense
+            if (userId) {
+                const { AuditService } = await import('../../services/audit-service.js');
+                await AuditService.log({
+                    storeId,
+                    userId: userId || 'system',
+                    module: 'finances',
+                    action: 'TRANSACTION_DELETED_VIA_REVERSAL',
+                    recordId: rev.id,
+                    recordType: 'FinancialTransaction',
+                    previousData: existing,
+                    newData: rev,
+                    riskLevel: 'HIGH',
+                    financialImpactCents: Math.abs(Number(reversalAmount)),
+                    metadata: { reversedTransactionId: rev.id, originalTransactionId: existing.id },
+                });
+            }
+
             return rev;
         });
-
-        // Audit log — registrado como DELETED para rastreabilidade forense
-        if (userId) {
-            await AuditService.log({
-                storeId,
-                userId: userId || 'system',
-                module: 'finances',
-                action: 'TRANSACTION_DELETED_VIA_REVERSAL',
-                recordId: reversed.id,
-                recordType: 'FinancialTransaction',
-                previousData: existing,
-                newData: reversed,
-                riskLevel: 'HIGH',
-                financialImpactCents: Math.abs(Number(reversalAmount)),
-                metadata: { reversedTransactionId: reversed.id, originalTransactionId: existing.id },
-            });
-        }
-
-        await DashboardService.invalidateCache(storeId);
-
-        return { success: true, reversalId: reversed.id };
     }
 
     // ==========================================
@@ -386,8 +363,13 @@ export class FinanceTransactionService {
         amount: number;
         type: string;
         reason: string;
-        accountId?: string;
+        accountId?: string | null;
     }) {
+        // ─────────────────────────────────────────────────────────────
+        // BLINDAGEM: Validar período aberto antes de ajustar
+        // ─────────────────────────────────────────────────────────────
+        await FinanceService.validatePeriodOpen(storeId, new Date());
+
         const tx = await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
             const created = await ptx.financialTransaction.create({
                 data: {
@@ -413,6 +395,24 @@ export class FinanceTransactionService {
             type: tx.type,
             amount: tx.amount,
             userId
+        });
+
+        // ⚠️ CRITICAL: Audit log para ajuste financeiro (comentário dizia "mandatory")
+        await AuditService.log({
+            storeId,
+            userId,
+            module: 'FINANCES',
+            action: 'FINANCIAL_ADJUSTMENT_CREATED',
+            recordId: tx.id,
+            recordType: 'FinancialTransaction',
+            newData: {
+                amount: tx.amount,
+                type: tx.type,
+                description: tx.description,
+                reason: data.reason
+            },
+            financialImpactCents: Math.abs(tx.amount),
+            riskLevel: 'HIGH'
         });
 
         await DashboardService.invalidateCache(storeId);

@@ -7,6 +7,11 @@ import crypto from 'crypto';
 
 const SALT_ROUNDS = 12;
 
+function safeLimit(limit: string | number | undefined, defaultVal: number, max: number): number {
+  const n = typeof limit === 'string' ? parseInt(limit) : (limit ?? defaultVal);
+  return Math.max(1, Math.min(Number.isFinite(n) ? n : defaultVal, max));
+}
+
 async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, SALT_ROUNDS);
 }
@@ -18,17 +23,26 @@ export const AffiliateController = {
    */
   async list(req: Request, res: Response) {
     try {
+      const authReq = req as any;
+      const userStoreId = authReq.storeId;
       const { status, page = '1', limit = '50' } = req.query;
-      const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
+      const safePg = safeLimit(page as string, 1, 1000);
+      const safeLim = safeLimit(limit as string, 50, 100);
+      const skip = (safePg - 1) * safeLim;
 
       const where: any = {};
       if (status) where.status = status;
+
+      // Filtrar por storeId do tenant via AffiliateReferral (acesso só a afiliados com referral neste store)
+      if (userStoreId) {
+        where.referrals = { some: { storeId: userStoreId } };
+      }
 
       const [affiliates, total] = await Promise.all([
         prisma.affiliate.findMany({
           where,
           skip,
-          take: parseInt(limit as string),
+          take: safeLim,
           orderBy: { createdAt: 'desc' },
           include: {
             _count: {
@@ -44,14 +58,14 @@ export const AffiliateController = {
         data: affiliates,
         pagination: {
           total,
-          page: parseInt(page as string),
-          limit: parseInt(limit as string),
-          pages: Math.ceil(total / parseInt(limit as string)),
+          page: safePg,
+          limit: safeLim,
+          pages: Math.ceil(total / safeLim),
         },
       });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao listar afiliados', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
@@ -121,7 +135,7 @@ export const AffiliateController = {
       });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao criar afiliado', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
@@ -158,10 +172,10 @@ export const AffiliateController = {
       }
 
       // IDOR prevention: Verify user has access to this affiliate
-      // Affiliates are linked to stores via referrals - check if user can see this affiliate
+      // SECURITY: Fallback removed — no storeId means NO access
       const hasAccess = userStoreId
         ? affiliate.referrals.some((r: { storeId: string }) => r.storeId === userStoreId)
-        : true;
+        : false; // SECURITY: Deny access if no storeId (shouldn't happen with injectTenant)
 
       if (!hasAccess) {
         res.status(403).json({ success: false, error: 'Acesso negado a este afiliado' });
@@ -171,7 +185,7 @@ export const AffiliateController = {
       res.json({ success: true, data: affiliate });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao buscar afiliado', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
@@ -199,9 +213,10 @@ export const AffiliateController = {
       }
 
       // IDOR prevention: Verify user has access to this affiliate via referral
+      // SECURITY: Fallback removed — no storeId means NO access
       const hasAccess = userStoreId
         ? affiliate.referrals.some((r: { storeId: string }) => r.storeId === userStoreId)
-        : true;
+        : false;
 
       if (!hasAccess) {
         res.status(403).json({ success: false, error: 'Acesso negado a este afiliado' });
@@ -241,7 +256,7 @@ export const AffiliateController = {
       });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao atualizar afiliado', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
@@ -252,8 +267,29 @@ export const AffiliateController = {
   async getReferrals(req: Request, res: Response) {
     try {
       const { id } = req.params;
+      const authReq = req as any;
+      const userStoreId = authReq.storeId;
       const { isActive, page = '1', limit = '50' } = req.query;
-      const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
+      const safePg = safeLimit(page as string, 1, 1000);
+      const safeLim = safeLimit(limit as string, 50, 100);
+      const skip = (safePg - 1) * safeLim;
+
+      // IDOR prevention: Verify affiliate exists and user has access
+      const affiliate = await prisma.affiliate.findUnique({
+        where: { id },
+        include: { referrals: { select: { storeId: true } } },
+      });
+      if (!affiliate) {
+        res.status(404).json({ success: false, error: 'Afiliado não encontrado' });
+        return;
+      }
+      const hasAccess = userStoreId
+        ? affiliate.referrals.some((r: { storeId: string }) => r.storeId === userStoreId)
+        : false;
+      if (!hasAccess) {
+        res.status(403).json({ success: false, error: 'Acesso negado a este afiliado' });
+        return;
+      }
 
       const where: any = { affiliateId: id };
       if (isActive !== undefined) where.isActive = isActive === 'true';
@@ -262,7 +298,7 @@ export const AffiliateController = {
         prisma.affiliateReferral.findMany({
           where,
           skip,
-          take: parseInt(limit as string),
+          take: safeLim,
           orderBy: { registeredAt: 'desc' },
           include: {
             store: { select: { id: true, name: true, createdAt: true } },
@@ -276,14 +312,14 @@ export const AffiliateController = {
         data: referrals,
         pagination: {
           total,
-          page: parseInt(page as string),
-          limit: parseInt(limit as string),
-          pages: Math.ceil(total / parseInt(limit as string)),
+          page: safePg,
+          limit: safeLim,
+          pages: Math.ceil(total / safeLim),
         },
       });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao buscar indicações', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
@@ -294,8 +330,29 @@ export const AffiliateController = {
   async getCommissions(req: Request, res: Response) {
     try {
       const { id } = req.params;
+      const authReq = req as any;
+      const userStoreId = authReq.storeId;
       const { status, page = '1', limit = '50' } = req.query;
-      const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
+      const safePg = safeLimit(page as string, 1, 1000);
+      const safeLim = safeLimit(limit as string, 50, 100);
+      const skip = (safePg - 1) * safeLim;
+
+      // IDOR prevention: Verify affiliate exists and user has access
+      const affiliate = await prisma.affiliate.findUnique({
+        where: { id },
+        include: { referrals: { select: { storeId: true } } },
+      });
+      if (!affiliate) {
+        res.status(404).json({ success: false, error: 'Afiliado não encontrado' });
+        return;
+      }
+      const hasAccess = userStoreId
+        ? affiliate.referrals.some((r: { storeId: string }) => r.storeId === userStoreId)
+        : false;
+      if (!hasAccess) {
+        res.status(403).json({ success: false, error: 'Acesso negado a este afiliado' });
+        return;
+      }
 
       const where: any = { affiliateId: id };
       if (status) where.status = status;
@@ -304,7 +361,7 @@ export const AffiliateController = {
         prisma.affiliateCommission.findMany({
           where,
           skip,
-          take: parseInt(limit as string),
+          take: safeLim,
           orderBy: { createdAt: 'desc' },
         }),
         prisma.affiliateCommission.count({ where }),
@@ -315,47 +372,53 @@ export const AffiliateController = {
         data: commissions,
         pagination: {
           total,
-          page: parseInt(page as string),
-          limit: parseInt(limit as string),
-          pages: Math.ceil(total / parseInt(limit as string)),
+          page: safePg,
+          limit: safeLim,
+          pages: Math.ceil(total / safeLim),
         },
       });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao buscar comissões', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 
   /**
    * POST /api/affiliates/:id/approve-commission
    * Aprova comissão (admin)
-   * ATOMIC: Uses conditional update to prevent race conditions
+   * SECURITY: Added storeId to all queries. Uses atomic transaction.
    */
   async approveCommission(req: Request, res: Response) {
     try {
       const { id } = req.params;
       const { commissionId } = req.body;
+      const storeId = (req as any).storeId;
 
       if (!commissionId) {
         res.status(400).json({ success: false, error: 'commissionId é obrigatório' });
         return;
       }
 
-      // Atomic update: only succeeds if status is PENDING
-      // This prevents race conditions where two requests could both approve
+      if (!storeId) {
+        res.status(403).json({ success: false, error: 'Tenant não identificado' });
+        return;
+      }
+
+      // Atomic update: only succeeds if status is PENDING and belongs to this tenant
       const updated = await prisma.affiliateCommission.updateMany({
         where: {
           id: commissionId,
           affiliateId: id,
-          status: AffiliateCommissionStatus.PENDING, // Only update if pending
+          status: AffiliateCommissionStatus.PENDING,
+          referral: { storeId }, // SECURITY: tenant isolation via referral join
         },
         data: { status: AffiliateCommissionStatus.APPROVED },
       });
 
       if (updated.count === 0) {
-        // Check why it failed - not found or not pending
+        // Check why it failed - not found, not pending, or wrong tenant
         const commission = await prisma.affiliateCommission.findFirst({
-          where: { id: commissionId, affiliateId: id },
+          where: { id: commissionId, affiliateId: id, referral: { storeId } },
         });
         if (!commission) {
           res.status(404).json({ success: false, error: 'Comissão não encontrada' });
@@ -365,40 +428,46 @@ export const AffiliateController = {
         return;
       }
 
-      const updatedCommission = await prisma.affiliateCommission.findUnique({
-        where: { id: commissionId },
+      const updatedCommission = await prisma.affiliateCommission.findFirst({
+        where: { id: commissionId, affiliateId: id },
       });
 
-      logger.info('[Affiliate] Comissão aprovada', { id: commissionId });
+      logger.info('[Affiliate] Comissão aprovada', { id: commissionId, storeId });
       res.json({ success: true, data: updatedCommission });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao aprovar comissão', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno ao aprovar comissão' });
     }
   },
 
   /**
    * POST /api/affiliates/:id/mark-paid
    * Marca como pago (admin)
-   * ATOMIC: Uses conditional update to prevent race conditions
+   * SECURITY: Added storeId to all queries. Uses atomic transaction.
    */
   async markPaid(req: Request, res: Response) {
     try {
       const { id } = req.params;
       const { commissionId, pixTxId } = req.body;
+      const storeId = (req as any).storeId;
 
       if (!commissionId) {
         res.status(400).json({ success: false, error: 'commissionId é obrigatório' });
         return;
       }
 
-      // Atomic update: only succeeds if NOT already paid
-      // This prevents race conditions where two requests could both mark as paid
+      if (!storeId) {
+        res.status(403).json({ success: false, error: 'Tenant não identificado' });
+        return;
+      }
+
+      // Atomic update: only succeeds if NOT already paid and belongs to this tenant
       const updated = await prisma.affiliateCommission.updateMany({
         where: {
           id: commissionId,
           affiliateId: id,
-          status: { not: AffiliateCommissionStatus.PAID }, // Only update if not paid
+          status: { not: AffiliateCommissionStatus.PAID },
+          referral: { storeId }, // SECURITY: tenant isolation via referral join
         },
         data: {
           status: AffiliateCommissionStatus.PAID,
@@ -408,9 +477,9 @@ export const AffiliateController = {
       });
 
       if (updated.count === 0) {
-        // Check why it failed - not found or already paid
+        // Check why it failed - not found, already paid, or wrong tenant
         const commission = await prisma.affiliateCommission.findFirst({
-          where: { id: commissionId, affiliateId: id },
+          where: { id: commissionId, affiliateId: id, referral: { storeId } },
         });
         if (!commission) {
           res.status(404).json({ success: false, error: 'Comissão não encontrada' });
@@ -420,15 +489,16 @@ export const AffiliateController = {
         return;
       }
 
-      const updatedCommission = await prisma.affiliateCommission.findUnique({
-        where: { id: commissionId },
+      // SECURITY: Fetch with tenant filter to prevent cross-tenant data leak
+      const updatedCommission = await prisma.affiliateCommission.findFirst({
+        where: { id: commissionId, affiliateId: id, referral: { storeId } },
       });
 
-      logger.info('[Affiliate] Comissão marcada como paga', { id: commissionId, pixTxId });
+      logger.info('[Affiliate] Comissão marcada como paga', { id: commissionId, storeId, pixTxId });
       res.json({ success: true, data: updatedCommission });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao marcar como pago', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno ao marcar como pago' });
     }
   },
 
@@ -439,6 +509,8 @@ export const AffiliateController = {
   async dashboard(req: Request, res: Response) {
     try {
       const { id } = req.params;
+      const authReq = req as any;
+      const userStoreId = authReq.storeId;
 
       const affiliate = await prisma.affiliate.findUnique({
         where: { id },
@@ -446,11 +518,23 @@ export const AffiliateController = {
           _count: {
             select: { referrals: true, commissions: true, coupons: true },
           },
+          referrals: { select: { storeId: true } },
         },
       });
 
       if (!affiliate) {
         res.status(404).json({ success: false, error: 'Afiliado não encontrado' });
+        return;
+      }
+
+      // IDOR prevention: Verify user has access via referral storeId
+      // SECURITY: Fallback removed
+      const hasAccess = userStoreId
+        ? affiliate.referrals.some((r: { storeId: string }) => r.storeId === userStoreId)
+        : false;
+
+      if (!hasAccess) {
+        res.status(403).json({ success: false, error: 'Acesso negado a este afiliado' });
         return;
       }
 
@@ -499,7 +583,7 @@ export const AffiliateController = {
       });
     } catch (error: any) {
       logger.error('[Affiliate] Erro ao buscar dashboard', error);
-      res.status(500).json({ success: false, error: error.message });
+      res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
   },
 };

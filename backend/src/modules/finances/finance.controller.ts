@@ -9,6 +9,7 @@ import {
     updateFinancialTransactionSchema,
     payCommissionsSchema,
     cancelCommissionsSchema,
+    createAdjustmentSchema,
 } from './finance.schemas.js';
 
 
@@ -170,7 +171,9 @@ export class FinanceController {
         try {
             const authReq = req as AuthenticatedRequest;
             const month = (req.query.month as string) || new Date().toISOString().slice(0, 7);
-            const data = await FinanceService.getReconciliation(authReq.storeId!, month);
+            const page = Math.max(1, parseInt(req.query.page as string || '') || 1);
+            const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string || '') || 50));
+            const data = await FinanceService.getReconciliation(authReq.storeId!, month, { page, limit });
             res.json({ success: true, data });
         } catch (error) { next(error); }
     }
@@ -214,13 +217,8 @@ export class FinanceController {
         try {
             const authReq = req as AuthenticatedRequest;
             if (!authReq.user?.sub) return res.status(401).json({ success: false, message: 'Unauthorized' });
-            const { description, amount, type, reason, accountId } = req.body;
-            if (!description || !amount || !type || !reason) {
-                return res.status(400).json({ success: false, message: 'description, amount, type e reason são obrigatórios' });
-            }
-            const data = await FinanceService.createAdjustment(authReq.storeId!, authReq.user.sub, {
-                description, amount: Number(amount), type, reason, accountId
-            });
+            const input = createAdjustmentSchema.parse(req.body);
+            const data = await FinanceService.createAdjustment(authReq.storeId!, authReq.user.sub, input);
             res.status(201).json({ success: true, data });
         } catch (error) { next(error); }
     }
@@ -231,15 +229,15 @@ export class FinanceController {
     static async closeMonth(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const { month, year } = req.body;
-            if (!month || !year) {
-                return res.status(400).json({ success: false, message: 'month e year são obrigatórios' });
-            }
+            const monthNum = Number(month);
+            const yearNum = Number(year);
             const data = await FinanceService.closeMonth(
                 authReq.storeId!,
-                Number(month),
-                Number(year),
-                authReq.user?.sub!
+                monthNum,
+                yearNum,
+                authReq.user.sub
             );
             res.json({ success: true, data });
         } catch (error) { next(error); }
@@ -248,18 +246,15 @@ export class FinanceController {
     static async openMonth(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const { month, year, reason } = req.body;
-            if (!month || !year) {
-                return res.status(400).json({ success: false, message: 'month e year são obrigatórios' });
-            }
-            if (!reason || reason.trim().length < 15) {
-                return res.status(400).json({ success: false, message: 'Justificativa de reabertura detalhada é obrigatória (mín. 15 caracteres).' });
-            }
+            const monthNum = Number(month);
+            const yearNum = Number(year);
             const data = await FinanceService.openMonth(
                 authReq.storeId!,
-                Number(month),
-                Number(year),
-                authReq.user?.sub!,
+                monthNum,
+                yearNum,
+                authReq.user.sub,
                 reason
             );
             res.json({ success: true, data });
@@ -292,12 +287,6 @@ export class FinanceController {
             const authReq = req as AuthenticatedRequest;
             if (!authReq.user?.sub) return res.status(401).json({ success: false, message: 'Unauthorized' });
             const { adjustmentId, action, note } = req.body;
-            if (!adjustmentId || !action) {
-                return res.status(400).json({ success: false, message: 'adjustmentId e action são obrigatórios' });
-            }
-            if (!['ADJUST', 'DISMISS'].includes(action)) {
-                return res.status(400).json({ success: false, message: 'action deve ser ADJUST ou DISMISS' });
-            }
             const data = await FinanceService.resolveCommissionAdjustment(
                 authReq.storeId!,
                 authReq.user.sub,

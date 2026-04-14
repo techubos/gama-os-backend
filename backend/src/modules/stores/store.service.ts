@@ -1,40 +1,21 @@
-import { prisma } from '../../config/database.js';
-import { NotFoundError } from '../../utils/errors.js';
+import { prisma, Prisma } from '../../config/database.js';
+import { AppError, NotFoundError } from '../../utils/errors.js';
 import { StoreCacheService } from '../../cache/store-cache.service.js';
+import { AuditService } from '../../services/audit-service.js';
+import { updateStoreSettingsSchema, StoreSettingsInput } from './store.schemas.js';
 
-// Allowed settings keys to prevent arbitrary JSON injection
-const ALLOWED_SETTINGS_KEYS = [
-    'os_terms',
-    'warranty_terms',
-    'sale_terms',
-    'business_hours',
-    'address',
-    'phone',
-    'whatsapp',
-    'email',
-    'social_media',
-    'theme',
-    'logo_url',
-    'banner_url',
-    'custom_fields',
-];
+// ============================================================
+// CONSTANTS
+// ============================================================
 
-function sanitizeSettings(input: any): any {
-    if (!input || typeof input !== 'object') {
-        return {};
-    }
-
-    const sanitized: any = {};
-    for (const key of Object.keys(input)) {
-        if (ALLOWED_SETTINGS_KEYS.includes(key)) {
-            sanitized[key] = input[key];
-        }
-        // Reject any key not in allowed list
-    }
-    return sanitized;
-}
+// Campos do store (não do settings) que podem ser atualizados via settings
+const STORE_DIRECT_FIELDS = ['name', 'cnpj', 'phone'] as const;
 
 export class StoreService {
+    // ============================================================
+    // STORE SETTINGS
+    // ============================================================
+
     static async getSettings(storeId: string) {
         // Cache Check
         const cachedSettings = await StoreCacheService.get(storeId, 'settings');
@@ -44,14 +25,26 @@ export class StoreService {
 
         const store = await prisma.store.findUnique({
             where: { id: storeId },
-            select: { settings: true }
+            select: {
+                settings: true,
+                name: true,
+                cnpj: true,
+                phone: true,
+            }
         });
 
         if (!store) {
             throw new NotFoundError('Loja não encontrada');
         }
 
-        const settings = store.settings || {};
+        // Mesclar settings com campos diretos do store
+        const settings = {
+            ...(store.settings as Record<string, unknown> || {}),
+            // Campos que vivem no store (não em settings) mas expomos via settings API
+            storeName: store.name,
+            storeCnpj: store.cnpj,
+            storePhone: store.phone,
+        };
 
         // Save to cache
         await StoreCacheService.set(storeId, 'settings', settings);
@@ -59,47 +52,136 @@ export class StoreService {
         return settings;
     }
 
-    static async updateSettings(storeId: string, settings: any) {
-        const store = await prisma.store.findUnique({
-            where: { id: storeId },
-            select: { settings: true }
+    static async updateSettings(storeId: string, input: unknown, userId?: string) {
+        // 1. Validar input com Zod
+        const parsed = updateStoreSettingsSchema.safeParse(input);
+        if (!parsed.success) {
+            const errors = parsed.error.flatten().fieldErrors;
+            const message = Object.entries(errors)
+                .map(([field, msgs]) => `${field}: ${(msgs as string[]).join(', ')}`)
+                .join('; ');
+            throw new Error(message || 'Dados de configuração inválidos');
+        }
+
+        const data = parsed.data;
+
+        // 2. Separar campos do store vs settings
+        const storeFields: Partial<{ name: string; cnpj: string; phone: string }> = {};
+        const settingsUpdates: Record<string, unknown> = {};
+
+        if (data.storeName !== undefined) {
+            storeFields.name = data.storeName;
+        }
+        if (data.storeCnpj != null && data.storeCnpj !== '') {
+            storeFields.cnpj = data.storeCnpj;
+        }
+        if (data.storePhone != null && data.storePhone !== '') {
+            storeFields.phone = data.storePhone;
+        }
+
+        // O resto vai para settings JSON (excluindo campos de store)
+        const STORE_FIELD_KEYS = ['storeName', 'storeCnpj', 'storePhone'];
+        for (const [key, value] of Object.entries(data)) {
+            if (value !== undefined && !STORE_FIELD_KEYS.includes(key)) {
+                settingsUpdates[key] = value;
+            }
+        }
+
+        // SECURITY: Validate settings size to prevent DoS via huge JSON blobs
+        const settingsSize = Buffer.byteLength(JSON.stringify(settingsUpdates), 'utf8');
+        if (settingsSize > 100 * 1024) { // 100KB max
+            throw new AppError('Settings demasiado grandes (máximo 100KB)', 400, 'SETTINGS_TOO_LARGE');
+        }
+
+        // 4. Atualizar store e settings atomica
+        await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Move read inside transaction to prevent TOCTOU race
+            const currentStore = await tx.store.findUnique({
+                where: { id: storeId },
+                select: { settings: true }
+            });
+            if (!currentStore) {
+                throw new NotFoundError('Loja não encontrada');
+            }
+
+            const currentSettings = (currentStore.settings as Record<string, unknown>) || {};
+            const newSettings = { ...currentSettings, ...settingsUpdates };
+
+            if (Object.keys(storeFields).length > 0) {
+                await tx.store.update({
+                    where: { id: storeId },
+                    data: storeFields,
+                });
+            }
+
+            if (Object.keys(settingsUpdates).length > 0) {
+                await tx.store.update({
+                    where: { id: storeId },
+                    data: { settings: newSettings as Prisma.InputJsonValue },
+                });
+            }
         });
 
+        // 5. Audit log
+        if (userId && Object.keys(settingsUpdates).length > 0) {
+            await AuditService.log({
+                storeId,
+                userId,
+                module: 'STORES',
+                action: 'STORE_SETTINGS_UPDATED',
+                recordType: 'Store',
+                recordId: storeId,
+                newData: settingsUpdates as unknown as object,
+                riskLevel: 'LOW',
+            });
+        }
+
+        // 6. Invalidar cache
+        await StoreCacheService.invalidate(storeId, 'settings');
+
+        return { success: true, updated: { ...storeFields, ...settingsUpdates } };
+    }
+
+    // ============================================================
+    // STORE INFO (basic read)
+    // ============================================================
+
+    static async getStoreInfo(storeId: string) {
+        const store = await prisma.store.findUnique({
+            where: { id: storeId },
+            select: {
+                id: true,
+                name: true,
+                slug: true,
+                cnpj: true,
+                phone: true,
+                address: true,
+                settings: true,
+            }
+        });
         if (!store) {
             throw new NotFoundError('Loja não encontrada');
         }
-
-        // Settings injection prevention: validate keys against allowed schema
-        const sanitizedInput = sanitizeSettings(settings);
-        const currentSettings = (store.settings as any) || {};
-        const newSettings = { ...currentSettings, ...sanitizedInput };
-
-        const updatedStore = await prisma.store.update({
-            where: { id: storeId },
-            data: { settings: newSettings }
-        });
-
-        // Invalidate cache immediately after update
-        await StoreCacheService.invalidate(storeId, 'settings');
-
-        return updatedStore;
+        return store;
     }
 
-    /**
-     * Get specifically legal terms for printing
-     */
+    // ============================================================
+    // LEGAL TERMS
+    // ============================================================
+
     static async getLegalTerms(storeId: string) {
-        const settings: any = await this.getSettings(storeId);
+        const settings = await this.getSettings(storeId) as Record<string, unknown>;
         return {
-            os_terms: settings.os_terms || "O cliente declara que o aparelho está sendo entregue nas condições relatadas. Aparelhos não retirados em 90 dias serão considerados abandonados.",
-            warranty_terms: settings.warranty_terms || "Garantia de 90 dias exclusiva para o componente reparado.",
-            sale_terms: settings.sale_terms || "Guarde este comprovante para sua garantia."
+            os_terms: settings.os_terms as string || "O cliente declara que o aparelho está sendo entregue nas condições relatadas. Aparelhos não retirados em 90 dias serão considerados abandonados.",
+            warranty_terms: settings.warranty_terms as string || "Garantia de 90 dias exclusiva para o componente reparado.",
+            sale_terms: settings.sale_terms as string || "Guarde este comprovante para sua garantia."
         };
     }
 
-    /**
-     * Get active payment methods and configured card machine fees
-     */
+    // ============================================================
+    // PAYMENT METHODS
+    // ============================================================
+
     static async getPaymentMethods(storeId: string) {
         const machines = await prisma.cardMachine.findMany({
             where: { storeId, isActive: true },
@@ -116,7 +198,6 @@ export class StoreService {
             }
         });
 
-        // Formas fixas do sistema
         const baseMethods = [
             { key: 'CASH', label: 'Dinheiro', icon: 'money' },
             { key: 'PIX', label: 'PIX', icon: 'pix' },
@@ -132,7 +213,7 @@ export class StoreService {
         return {
             baseMethods,
             cardMethods,
-            machines: machines.map((m: any) => ({
+            machines: machines.map((m: typeof machines[number]) => ({
                 ...m,
                 debitFee: Number(m.debitFee),
                 credit1xFee: Number(m.credit1xFee),

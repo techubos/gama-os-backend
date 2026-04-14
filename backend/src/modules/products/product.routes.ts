@@ -26,13 +26,14 @@ router.get('/public', async (req, res) => {
 
         const products = await prisma.product.findMany({
             where: { storeId, showOnline: true },
-            select: { id: true, name: true, description: true, salePrice: true, category: true, imageUrl: true }
+            select: { id: true, name: true, description: true, salePrice: true, category: true, photos: true },
+            take: 500, // SECURITY: hard limit to prevent unbounded query DoS
         });
         res.json({ success: true, data: products });
-    } catch (e: any) {
+    } catch (error: any) {
         // Log error for debugging - this is a read-only public endpoint so we return empty rather than throw
-        console.error('[ProductRoutes] Error fetching public products:', e);
-        res.status(500).json({ success: false, error: e.message || 'Error' });
+        console.error('[ProductRoutes] Error fetching public products:', error);
+        res.status(500).json({ success: false, error: 'Erro interno do servidor' });
     }
 });
 router.post('/validate-for-os', requirePermission('service_orders:create'), ProductController.validateForOs);

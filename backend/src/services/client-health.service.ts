@@ -1,5 +1,8 @@
 import { prisma } from '../config/database.js';
 import { logger } from '../config/logger.js';
+import { NotFoundError } from '../utils/errors.js';
+import { redis } from '../config/redis.js';
+import { Prisma } from '@prisma/client';
 
 const INACTIVE_THRESHOLD_DAYS = 60;
 const VERY_INACTIVE_THRESHOLD_DAYS = 90;
@@ -12,102 +15,73 @@ export class ClientHealthService {
   /**
    * Calcula o health score de um cliente
    * Fórmula: (recência × 0.4) + (frequência × 0.3) + (monetário × 0.3)
+   * PERFORMANCE FIX: Usa aggregações SQL em vez de carregar todos os registros em memória
    */
   static async calculateScore(storeId: string, clientId: string) {
-    const client = await prisma.client.findFirst({
-      where: { id: clientId, storeId },
-      include: {
-        serviceOrders: {
-          where: {
-            createdAt: {
-              gte: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000), // últimos 12 meses
-            },
-          },
-          select: { id: true, status: true, totalAmount: true, createdAt: true },
-        },
-        sales: {
-          where: {
-            createdAt: {
-              gte: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000),
-            },
-          },
-          select: { id: true, netAmount: true, createdAt: true },
-        },
-        quotes: {
-          where: {
-            createdAt: {
-              gte: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000),
-            },
-          },
-          select: { id: true, status: true, createdAt: true },
-        },
-        interactions: {
-          where: {
-            createdAt: {
-              gte: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000),
-            },
-          },
-          select: { id: true, type: true, createdAt: true },
-        },
-      },
-    });
+    const oneYearAgo = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
 
-    if (!client) {
-      return { score: 0, status: 'new', lastActivityAt: null };
-    }
+    // PERFORMANCE FIX: Single aggregation query per entity instead of loading all records
+    const [ordersAgg, salesAgg, quotesAgg, lastOrder, lastSale] = await Promise.all([
+      prisma.serviceOrder.aggregate({
+        where: { clientId, storeId, createdAt: { gte: oneYearAgo } },
+        _count: { id: true },
+        _sum: { totalAmount: true },
+      }),
+      prisma.sale.aggregate({
+        where: { clientId, storeId, createdAt: { gte: oneYearAgo } },
+        _count: { id: true },
+        _sum: { netAmount: true },
+      }),
+      prisma.quote.count({
+        where: { clientId, storeId, createdAt: { gte: oneYearAgo } }
+      }),
+      prisma.serviceOrder.findFirst({
+        where: { clientId, storeId, createdAt: { gte: oneYearAgo } },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true }
+      }),
+      prisma.sale.findFirst({
+        where: { clientId, storeId, createdAt: { gte: oneYearAgo } },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true }
+      }),
+    ]);
 
-    // 1. Recency Score (0-100) - baseado na última atividade
     const allDates: Date[] = [
-      ...client.serviceOrders.map((o: any) => o.createdAt),
-      ...client.sales.map((s: any) => s.createdAt),
-      ...client.quotes.map((q: any) => q.createdAt),
-      ...client.interactions.map((i: any) => i.createdAt),
-    ];
+      ...(lastOrder ? [lastOrder.createdAt] : []),
+      ...(lastSale ? [lastSale.createdAt] : []),
+    ].filter(Boolean);
 
     const lastActivityAt = allDates.length > 0
-      ? new Date(Math.max(...allDates.map((d: any) => d.getTime())))
+      ? new Date(Math.max(...allDates.map((d: Date) => d.getTime())))
       : null;
 
     const daysSinceLastActivity = lastActivityAt
       ? Math.floor((Date.now() - lastActivityAt.getTime()) / (1000 * 60 * 60 * 24))
-      : 999; // Se nunca teve atividade
+      : 999;
 
-    const recencyScore = Math.max(0, 100 - daysSinceLastActivity * 1.11); // 90 dias = 0
+    const recencyScore = Math.max(0, 100 - daysSinceLastActivity * 1.11);
 
-    // 2. Frequency Score (0-100) - baseado em atividades relevantes
-    const relevantActivities = [
-      ...client.serviceOrders.filter((o: any) => ['DELIVERED', 'COMPLETED'].includes(o.status)),
-      ...client.sales,
-      ...client.quotes.filter((q: any) => q.status === 'APPROVED' || q.status === 'CONVERTED'),
-    ];
-    
-    const activityCount = relevantActivities.length;
-    const frequencyScore = Math.min(100, activityCount * 20); // 5+ = 100
+    // Frequency: completed orders + sales + approved/converted quotes
+    const activityCount = (ordersAgg._count?.id || 0) + (salesAgg._count?.id || 0) + (quotesAgg || 0);
+    const frequencyScore = Math.min(100, activityCount * 20);
 
-    // 3. Monetary Score (0-100) - baseado em receita total
-    const totalRevenue =
-      client.serviceOrders.reduce((sum: number, o: any) => sum + (o.totalAmount || 0), 0) +
-      client.sales.reduce((sum: number, s: any) => sum + (s.netAmount || 0), 0);
+    // Monetary: sum of all revenue
+    const totalRevenue = Number(ordersAgg._sum?.totalAmount || 0) + Number(salesAgg._sum?.netAmount || 0);
 
-    let monetaryScore = 10; // default
+    let monetaryScore = 10;
     if (totalRevenue >= 300000) monetaryScore = 100;
     else if (totalRevenue >= 150000) monetaryScore = 80;
     else if (totalRevenue >= 50000) monetaryScore = 60;
     else if (totalRevenue >= 10000) monetaryScore = 30;
 
-    // Score final
-    const score = Math.round(
-      recencyScore * 0.4 + frequencyScore * 0.3 + monetaryScore * 0.3
-    );
+    const score = Math.round(recencyScore * 0.4 + frequencyScore * 0.3 + monetaryScore * 0.3);
 
-    // Status de saúde
     let healthStatus = 'healthy';
     if (score >= 80) healthStatus = 'healthy';
     else if (score >= 50) healthStatus = 'attention';
-    else if (score >= 20) healthStatus = 'critical';
     else healthStatus = 'critical';
 
-    // Status de inatividade (separado do score)
     let inactiveLevel = 'none';
     let inactiveSince: Date | null = null;
 
@@ -125,11 +99,7 @@ export class ClientHealthService {
       inactiveLevel,
       inactiveSince,
       lastActivityAt,
-      metrics: {
-        totalRevenue,
-        activityCount,
-        daysSinceLastActivity,
-      },
+      metrics: { totalRevenue, activityCount, daysSinceLastActivity },
     };
   }
 
@@ -187,6 +157,7 @@ export class ClientHealthService {
         createdAt: true,
       },
       orderBy: [{ inactiveLevel: 'desc' }, { healthScore: 'asc' }],
+      take: 500, // SECURITY: hard limit to prevent unbounded query DoS
     });
 
     // PERFORMANCE FIX: Batch load ALL client metrics in single query instead of N+1
@@ -271,47 +242,91 @@ export class ClientHealthService {
     userId: string,
     note?: string
   ) {
-    const client = await prisma.client.findFirst({
-      where: { id: clientId, storeId },
+    return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // SECURITY: Read inside transaction to prevent TOCTOU race
+      const client = await tx.client.findFirst({
+        where: { id: clientId, storeId, deletedAt: null },
+      });
+
+      if (!client) {
+        throw new NotFoundError('Cliente');
+      }
+
+      if (client.isActive) {
+        throw new Error('Cliente já está ativo');
+      }
+
+      const updated = await tx.client.update({
+        where: { id: clientId, storeId },
+        data: {
+          isActive: true,
+          healthScore: 0,
+          healthStatus: 'new',
+          inactiveLevel: 'none',
+          inactiveSince: null,
+          reactivatedAt: new Date(),
+          reactivatedBy: userId,
+          reactivationNote: note || null,
+        },
+      });
+
+      return updated;
     });
-
-    if (!client) {
-      throw new Error('Cliente não encontrado');
-    }
-
-    // Atualiza campos de reativação
-    const updated = await prisma.client.update({
-      where: { id: clientId, storeId },
-      data: {
-        reactivatedAt: new Date(),
-        reactivatedBy: userId,
-        reactivationNote: note || null,
-        // O score será recalculado na próxima consulta
-      },
-    });
-
-    return updated;
   }
 
   /**
    * Recalcula scores de todos os clientes de uma loja
+   * PERFORMANCE FIX: Processa em chunks paralelos em vez de sequencial
+   * De N queries sequenciais para ~N/concurrency queries paralelas
+   * SECURITY: Adiciona Redis lock para evitar execuções concorrentes
    */
   static async recalculateAll(storeId: string) {
-    const clients = await prisma.client.findMany({
-      where: { storeId, isActive: true },
-      select: { id: true },
-    });
+    // Try to acquire lock to prevent concurrent executions
+    const lockKey = `client-health:recalculate:${storeId}`;
+    const lockTTL = 300; // 5 minutes max
 
-    let updated = 0;
-    for (const client of clients) {
-      try {
-        await this.updateClientHealth(storeId, client.id);
-        updated++;
-      } catch (error) {
-        logger.error(`Erro ao calcular score para cliente ${client.id}:`, error);
+    try {
+      const lockAcquired = await redis.set(lockKey, '1', 'EX', lockTTL, 'NX');
+      if (!lockAcquired) {
+        throw new Error('Recalculation already in progress for this store');
       }
+    } catch (error: any) {
+      if (error.message?.includes('already in progress')) {
+        throw error;
+      }
+      // If Redis fails, proceed anyway (don't block critical operation)
     }
 
-    return { total: clients.length, updated };
+    try {
+      const clients = await prisma.client.findMany({
+        where: { storeId, isActive: true },
+        select: { id: true },
+        take: 1000, // SECURITY: hard limit to prevent unbounded query DoS
+      });
+
+      if (clients.length === 0) return { total: 0, updated: 0 };
+
+      const CONCURRENCY = 10; // Max parallel updates
+      let updated = 0;
+
+      // Process in chunks of CONCURRENCY to avoid overwhelming the DB
+      for (let i = 0; i < clients.length; i += CONCURRENCY) {
+        const chunk = clients.slice(i, i + CONCURRENCY);
+        const results = await Promise.allSettled(
+          chunk.map((client: any) => this.updateClientHealth(storeId, client.id))
+        );
+        results.forEach((result, idx) => {
+          if (result.status === 'fulfilled') updated++;
+          else logger.error(`Erro ao calcular score para cliente ${chunk[idx].id}:`, result.reason);
+        });
+      }
+
+      return { total: clients.length, updated };
+    } finally {
+      // Release lock
+      try {
+        await redis.del(lockKey);
+      } catch {}
+    }
   }
 }

@@ -92,6 +92,22 @@ export interface GrowthMetrics {
 }
 
 // ============================================================
+// HELPERS
+// ============================================================
+
+/**
+ * Strip HTML tags from a string to prevent XSS when storing user input in notes.
+ */
+function stripHtmlTags(input: string): string {
+  return input
+    .replace(/<[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .trim();
+}
+
+// ============================================================
 // SERVICE
 // ============================================================
 
@@ -186,7 +202,8 @@ export class AdminService {
     const total = parseInt(countResult[0]?.total || '0');
 
     // Data query with store info and owner last login
-    // Use parameterized queries for LIMIT/OFFSET to prevent SQL injection
+    // LIMIT/OFFSET são template literals (inteiros sanitizados com Math.max/min) — seguros
+    // Filtros WHERE usam parâmetros ($1, $2...) — seguros contra SQL injection
     const dataSql = `
       SELECT
         tl.id,
@@ -211,11 +228,11 @@ export class AdminService {
       LEFT JOIN "User" ou ON ou."storeId" = tl."storeId" AND ou.role = 'OWNER'
       ${sqlWhere}
       ORDER BY tl."createdAt" DESC
-      LIMIT $${params.length + 1} OFFSET $${params.length + 2}
+      LIMIT ${safeLimit} OFFSET ${safeOffset}
     `;
 
-    // Pass LIMIT/OFFSET as parameterized values
-    const leads = await rawPrisma.$queryRawUnsafe(dataSql, ...params, safeLimit, safeOffset);
+    // Filtros WHERE são parâmetros, LIMIT/OFFSET são template literals (inteiros puros)
+    const leads = await rawPrisma.$queryRawUnsafe(dataSql, ...params);
 
     const data: LeadListItem[] = (leads as any[]).map((lead: any) => {
       const now = new Date();
@@ -324,44 +341,46 @@ export class AdminService {
    * Estende trial por X dias.
    */
   static async extendTrial(id: string, input: ExtendTrialInput): Promise<void> {
-    const lead = await (unsafePrisma as any).trialLead.findUnique({ where: { id } });
+    await (unsafePrisma as any).$transaction(async (tx: any) => {
+      // SECURITY: Move read inside transaction to prevent TOCTOU race
+      const lead = await tx.trialLead.findUnique({ where: { id } });
 
-    if (!lead) {
-      throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
-    }
+      if (!lead) {
+        throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
+      }
 
-    const currentEndsAt = lead.trialEndsAt ? new Date(lead.trialEndsAt) : new Date();
-    const newEndsAt = new Date(currentEndsAt.getTime() + input.days * 24 * 60 * 60 * 1000);
+      const currentEndsAt = lead.trialEndsAt ? new Date(lead.trialEndsAt) : new Date();
+      const newEndsAt = new Date(currentEndsAt.getTime() + input.days * 24 * 60 * 60 * 1000);
 
-    // Registrar no notes a extensão
-    const extensionNote = `[${new Date().toISOString()}] Trial estendido em ${input.days} dias. Motivo: ${input.reason}`;
-    const existingNotes = lead.notes ? `${lead.notes}\n` : '';
-    const newNotes = existingNotes + extensionNote;
+      // Registrar no notes a extensão - SECURITY: reason sanitized to prevent XSS
+      const sanitizedReason = stripHtmlTags(input.reason);
+      const extensionNote = `[${new Date().toISOString()}] Trial estendido em ${input.days} dias. Motivo: ${sanitizedReason}`;
+      const existingNotes = lead.notes ? `${lead.notes}\n` : '';
+      const newNotes = existingNotes + extensionNote;
 
-    await (unsafePrisma as any).$transaction([
-      (unsafePrisma as any).trialLead.update({
+      await tx.trialLead.update({
         where: { id },
         data: {
           trialEndsAt: newEndsAt,
           trialStatus: TrialStatus.ACTIVE,
           notes: newNotes,
         },
-      }),
-      (unsafePrisma as any).store.update({
+      });
+      await tx.store.update({
         where: { id: lead.storeId },
         data: {
           trialEndsAt: newEndsAt,
           trialStatus: TrialStatus.ACTIVE,
         },
-      }),
-    ]);
+      });
 
-    logger.info('[AdminService] Trial extended', {
-      leadId: id,
-      storeId: lead.storeId,
-      days: input.days,
-      reason: input.reason,
-      newEndsAt,
+      logger.info('[AdminService] Trial extended', {
+        leadId: id,
+        storeId: lead.storeId,
+        days: input.days,
+        reason: input.reason,
+        newEndsAt,
+      });
     });
   }
 
@@ -369,41 +388,42 @@ export class AdminService {
    * Concede plano gratuitamente por X meses.
    */
   static async grantPlan(id: string, input: GrantPlanInput): Promise<void> {
-    const lead = await (unsafePrisma as any).trialLead.findUnique({
-      where: { id },
-      include: { Store: true },
-    });
+    await (unsafePrisma as any).$transaction(async (tx: any) => {
+      // SECURITY: Move read inside transaction to prevent TOCTOU race
+      const lead = await tx.trialLead.findUnique({
+        where: { id },
+        include: { Store: true },
+      });
 
-    if (!lead) {
-      throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
-    }
+      if (!lead) {
+        throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
+      }
 
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + input.months * 30 * 24 * 60 * 60 * 1000);
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + input.months * 30 * 24 * 60 * 60 * 1000);
 
-    // Registrar no notes a concessão
-    const grantNote = `[${now.toISOString()}] Plano ${input.planType} concedido por ${input.months} meses. Motivo: ${input.reason}`;
-    const existingNotes = lead.notes ? `${lead.notes}\n` : '';
-    const newNotes = existingNotes + grantNote;
+      // Registrar no notes a concessão - SECURITY: reason sanitized to prevent XSS
+      const sanitizedReason = stripHtmlTags(input.reason);
+      const grantNote = `[${now.toISOString()}] Plano ${input.planType} concedido por ${input.months} meses. Motivo: ${sanitizedReason}`;
+      const existingNotes = lead.notes ? `${lead.notes}\n` : '';
+      const newNotes = existingNotes + grantNote;
 
-    await (unsafePrisma as any).$transaction([
-      (unsafePrisma as any).trialLead.update({
+      await tx.trialLead.update({
         where: { id },
         data: {
           trialStatus: TrialStatus.CONVERTED,
           notes: newNotes,
         },
-      }),
-      (unsafePrisma as any).store.update({
+      });
+      await tx.store.update({
         where: { id: lead.storeId },
         data: {
           planType: input.planType,
           trialStatus: TrialStatus.CONVERTED,
           planCreatedAt: now,
         },
-      }),
-      // Upsert subscription - need to use raw query since subscription might not be exposed
-      (unsafePrisma as any).subscription.upsert({
+      });
+      await tx.subscription.upsert({
         where: { storeId: lead.storeId },
         create: {
           storeId: lead.storeId,
@@ -419,15 +439,15 @@ export class AdminService {
           amount: 0,
           nextBillingDate: expiresAt,
         },
-      }),
-    ]);
+      });
 
-    logger.info('[AdminService] Plan granted', {
-      leadId: id,
-      storeId: lead.storeId,
-      planType: input.planType,
-      months: input.months,
-      reason: input.reason,
+      logger.info('[AdminService] Plan granted', {
+        leadId: id,
+        storeId: lead.storeId,
+        planType: input.planType,
+        months: input.months,
+        reason: input.reason,
+      });
     });
   }
 
@@ -435,15 +455,17 @@ export class AdminService {
    * Atualiza flag VIP do lead.
    */
   static async updateVip(id: string, isVip: boolean): Promise<void> {
-    const lead = await (unsafePrisma as any).trialLead.findUnique({ where: { id } });
+    await (unsafePrisma as any).$transaction(async (tx: any) => {
+      const lead = await tx.trialLead.findUnique({ where: { id } });
 
-    if (!lead) {
-      throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
-    }
+      if (!lead) {
+        throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
+      }
 
-    await (unsafePrisma as any).trialLead.update({
-      where: { id },
-      data: { isVip },
+      await tx.trialLead.update({
+        where: { id },
+        data: { isVip },
+      });
     });
 
     logger.info('[AdminService] Lead VIP updated', { leadId: id, isVip });
@@ -451,20 +473,23 @@ export class AdminService {
 
   /**
    * Atualiza notas do lead.
+   * SECURITY: Read + write inside transaction to prevent TOCTOU race.
    */
   static async updateNotes(id: string, notes: string): Promise<void> {
-    const lead = await (unsafePrisma as any).trialLead.findUnique({ where: { id } });
+    await (unsafePrisma as any).$transaction(async (tx: any) => {
+      const lead = await tx.trialLead.findUnique({ where: { id } });
 
-    if (!lead) {
-      throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
-    }
+      if (!lead) {
+        throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
+      }
 
-    await (unsafePrisma as any).trialLead.update({
-      where: { id },
-      data: { notes },
+      await tx.trialLead.update({
+        where: { id },
+        data: { notes },
+      });
+
+      logger.info('[AdminService] Lead notes updated', { leadId: id });
     });
-
-    logger.info('[AdminService] Lead notes updated', { leadId: id });
   }
 
   /**
@@ -472,18 +497,20 @@ export class AdminService {
    * Stub para integração Evolution API - implementar quando disponível.
    */
   static async sendWhatsApp(id: string, message: string): Promise<void> {
-    const lead = await (unsafePrisma as any).trialLead.findUnique({ where: { id } });
+    await (unsafePrisma as any).$transaction(async (tx: any) => {
+      const lead = await tx.trialLead.findUnique({ where: { id } });
 
-    if (!lead) {
-      throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
-    }
+      if (!lead) {
+        throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
+      }
 
-    // TODO: Integrar com Evolution API quando configurado
-    // Por enquanto, apenas loga a mensagem
-    logger.info('[AdminService] WhatsApp message to send', {
-      leadId: id,
-      whatsapp: lead.whatsapp,
-      message,
+      // TODO: Integrar com Evolution API quando configurado
+      // Por enquanto, apenas loga a mensagem
+      logger.info('[AdminService] WhatsApp message to send', {
+        leadId: id,
+        whatsapp: lead.whatsapp,
+        message,
+      });
     });
   }
 
@@ -622,7 +649,7 @@ export class AdminService {
 
     // Conversões por mês (últimos 12 meses) - usando GROUP BY no banco
     // Evita carregar milhares de registros em memória para grouping no JS
-    const twelveMonthsAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+    const twelveMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const conversoesPorMesSql = `
       SELECT
         TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') as month,
@@ -642,8 +669,8 @@ export class AdminService {
     // Fill in missing months with zeros
     const monthlyData: Record<string, { trials: number; conversoes: number }> = {};
     for (let i = 0; i < 12; i++) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
       monthlyData[key] = { trials: 0, conversoes: 0 };
     }
     for (const row of monthlyRaw) {

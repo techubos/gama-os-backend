@@ -89,6 +89,10 @@ export class BuilderEngine {
             throw new Error(`Módulo de relatório não suportado: ${module}`);
         }
 
+        // SECURITY: Enforce max take to prevent DoS
+        const maxTake = Math.min(Number(take) || 50, 1000);
+        const effectiveTake = maxTake;
+
         // 1. Construir WHERE Seguro
         const where = this.buildSecureWhere(storeId, module, filters);
 
@@ -105,13 +109,13 @@ export class BuilderEngine {
         const data = await prismaModule.findMany({
             where: { ...where, storeId },
             select: Object.keys(select).length > 1 ? select : undefined,
-            take: Number(take) + 1,
+            take: effectiveTake + 1,
             cursor: cursor ? { id: cursor } : undefined,
             skip: cursor ? 1 : 0,
             orderBy: { createdAt: 'desc' }
         });
 
-        const hasNextPage = data.length > take;
+        const hasNextPage = data.length > effectiveTake;
         const results = hasNextPage ? data.slice(0, -1) : data;
         const nextCursor = hasNextPage ? results[results.length - 1].id : null;
 
@@ -144,6 +148,12 @@ export class BuilderEngine {
         const allowed = ALLOWED_FIELDS[module] || [];
         if (!allowed.includes(field)) {
             throw new Error(`Campo não permitido para agregação no módulo ${module}: ${field}`);
+        }
+
+        // Validar metric contra allow-list de métodos Prisma (previne injeção)
+        const VALID_METRICS = ['_count', '_sum', '_avg', '_min', '_max'];
+        if (!VALID_METRICS.includes(`_${metric}`)) {
+            throw new Error(`Métrica inválida: ${metric}. Allowed: ${VALID_METRICS.join(', ')}`);
         }
 
         const where = this.buildSecureWhere(storeId, module, filters);

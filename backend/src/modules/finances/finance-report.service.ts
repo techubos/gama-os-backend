@@ -175,32 +175,43 @@ export class FinanceReportService {
 
         const categoriesData = await prisma.transactionCategory.findMany({
             where: { id: { in: categoryIds }, storeId },
-            select: { id: true, name: true },
+            select: { id: true, classification: true },
             take: 1000,
         });
 
-        const categoryMap = new Map(categoriesData.map((c: typeof categoriesData[number]) => [c.id, c.name]));
+        const categoryMap = new Map(categoriesData.map((c: typeof categoriesData[number]) => [c.id, c.classification]));
 
-        // Filtro de classificações
+        // Filtro de classificações — usa campo estruturado, não string matching
         let commissions = 0;
         let guarantees = 0;
         let operationalExpenses = 0;
         let otherExpenses = 0;
 
         for (const row of expenseByCategoryAggs) {
-            const catName = row.categoryId ? (categoryMap.get(row.categoryId) ?? 'Outros') : 'Sem Categoria';
+            const classification = row.categoryId
+                ? (categoryMap.get(row.categoryId) ?? 'OTHER')
+                : 'OTHER';
             const amount = Number(row._sum.amount || 0);
-            const lowerCat = String(catName).toLowerCase();
 
-            if (lowerCat.includes('comissão') || lowerCat.includes('comissao')) {
-                commissions += amount;
-            } else if (lowerCat.includes('garant')) {
-                guarantees += amount;
-                operationalExpenses += amount;
-            } else if (lowerCat.includes('aluguel') || lowerCat.includes('salário') || lowerCat.includes('folha') || lowerCat.includes('operacional')) {
-                operationalExpenses += amount;
-            } else {
-                otherExpenses += amount;
+            switch (classification) {
+                case 'COMMISSION':
+                    commissions += amount;
+                    break;
+                case 'GUARANTEE':
+                    guarantees += amount;
+                    operationalExpenses += amount;
+                    break;
+                case 'RENT':
+                case 'SALARY':
+                case 'OPERATIONAL':
+                    operationalExpenses += amount;
+                    break;
+                case 'FINANCIAL':
+                case 'TAX':
+                    operationalExpenses += amount;
+                    break;
+                default:
+                    otherExpenses += amount;
             }
         }
 
@@ -280,6 +291,10 @@ export class FinanceReportService {
             pendingPayables: raw.pendingPayables,
             cashIn: raw.cashIn,
             cashOut: raw.cashOut,
+            cmv: raw.cmv,
+            grossProfit: raw.grossProfit,
+            operationalExpenses: raw.operationalExpenses,
+            operationalProfit: raw.operationalProfit,
         };
     }
 
@@ -340,26 +355,40 @@ export class FinanceReportService {
     // ==========================================
     // RECONCILIAÇÃO — pagamentos por cartão
     // ==========================================
-    static async getReconciliation(storeId: string, month: string) {
+    static async getReconciliation(storeId: string, month: string, options: { page?: number; limit?: number } = {}) {
+        const page = Math.max(1, options.page || 1);
+        const limit = Math.min(200, Math.max(1, options.limit || 50));
+        const skip = (page - 1) * limit;
         const [start, end] = monthRange(month);
 
-        const cardPayments = await prisma.payment.findMany({
-            where: {
-                serviceOrder: { storeId },
-                createdAt: { gte: start, lte: end },
-                method: { in: ['DEBIT_CARD', 'CREDIT_CARD'] },
-            },
-            take: 500,
-            include: {
-                serviceOrder: {
-                    select: {
-                        osNumber: true,
-                        client: { select: { name: true } },
+        const [cardPayments, total] = await Promise.all([
+            prisma.payment.findMany({
+                where: {
+                    serviceOrder: { storeId },
+                    createdAt: { gte: start, lte: end },
+                    method: { in: ['DEBIT_CARD', 'CREDIT_CARD'] },
+                },
+                skip,
+                take: limit,
+                include: {
+                    serviceOrder: {
+                        where: { storeId },
+                        select: {
+                            osNumber: true,
+                            client: { where: { storeId }, select: { name: true } },
+                        },
                     },
                 },
-            },
-            orderBy: { createdAt: 'asc' },
-        });
+                orderBy: { createdAt: 'asc' },
+            }),
+            prisma.payment.count({
+                where: {
+                    serviceOrder: { storeId },
+                    createdAt: { gte: start, lte: end },
+                    method: { in: ['DEBIT_CARD', 'CREDIT_CARD'] },
+                },
+            }),
+        ]);
 
         const totalGross = cardPayments.reduce((s: number, p: typeof cardPayments[number]) => s + p.amount, 0);
         const totalFees = cardPayments.reduce((s: number, p: typeof cardPayments[number]) => s + (p.feeAmount ?? 0), 0);
@@ -380,6 +409,7 @@ export class FinanceReportService {
                     : 'Outros',
             })),
             summary: { totalGross, totalFees, totalNet, count: cardPayments.length },
+            pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
         };
     }
 }

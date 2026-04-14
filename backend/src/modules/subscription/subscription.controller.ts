@@ -16,7 +16,15 @@ export const SubscriptionController = {
    */
   async getMyPlan(req: Request, res: Response) {
     try {
-      const store = (req as any).store as any;
+      const storeId = (req as any).storeId;
+      const store = await prisma.store.findUnique({
+        where: { id: storeId },
+        select: { planType: true, trialStatus: true, trialEndsAt: true, _count: { select: { users: true } } }
+      });
+      if (!store) {
+        res.status(404).json({ error: 'Loja não encontrada' });
+        return;
+      }
       const planType = store.planType as PlanType;
 
       const features = PlanFeatureService.getAvailableFeatures(planType);
@@ -122,7 +130,15 @@ export const SubscriptionController = {
    */
   async getPlanInfo(req: Request, res: Response) {
     try {
-      const store = (req as any).store;
+      const storeId = (req as any).storeId;
+      const store = await prisma.store.findUnique({
+        where: { id: storeId },
+        select: { planType: true }
+      });
+      if (!store) {
+        res.status(404).json({ error: 'Loja não encontrada' });
+        return;
+      }
       const planType = store.planType as PlanType;
 
       const features = PlanFeatureService.getAvailableFeatures(planType);
@@ -169,11 +185,19 @@ export const SubscriptionController = {
    */
   async getLimits(req: Request, res: Response) {
     try {
-      const store = (req as any).store;
+      const storeId = (req as any).storeId;
+      const store = await prisma.store.findUnique({
+        where: { id: storeId },
+        select: { planType: true, _count: { select: { users: true } } }
+      });
+      if (!store) {
+        res.status(404).json({ error: 'Loja não encontrada' });
+        return;
+      }
       const planType = store.planType as PlanType;
       const limits = PlanFeatureService.getLimits(planType);
       const currentUsers = store._count?.users || 0;
-      const currentStores = store._count?.stores || 0;
+      const currentStores = 0;
 
       res.json({
         success: true,
@@ -201,7 +225,15 @@ export const SubscriptionController = {
    */
   async upgradePlan(req: Request, res: Response) {
     try {
-      const store = (req as any).store;
+      const storeId = (req as any).storeId;
+      const store = await prisma.store.findUnique({
+        where: { id: storeId },
+        select: { id: true, name: true, cnpj: true, users: { select: { email: true }, take: 1 } }
+      });
+      if (!store) {
+        res.status(404).json({ success: false, error: 'Loja não encontrada' });
+        return;
+      }
       const { planType, billingCycle = 'MONTHLY', couponId, affiliateId } = req.body;
 
       // Validar plano
@@ -256,9 +288,13 @@ export const SubscriptionController = {
       const plan = PLANS[planType as keyof typeof PLANS];
       const amount = billingCycle === 'YEARLY' ? plan.yearly : plan.monthly;
 
-      // Calcular próxima data de vencimento
-      const nextBillingDate = new Date();
-      nextBillingDate.setMonth(nextBillingDate.getMonth() + 1);
+      // Calcular próxima data de vencimento (usando UTC para evitar overflow de mês)
+      const now = new Date();
+      const nextBillingDate = new Date(Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth() + 1,
+        1, 0, 0, 0, 0
+      ));
 
       // Criar ou atualizar subscription no banco
       if (subscription) {
@@ -300,6 +336,7 @@ export const SubscriptionController = {
           planType: planType as PlanType,
           maxUsers: plan.maxUsers,
           maxStores: plan.maxStores,
+          trialStatus: 'CONVERTED', // SECURITY: Mark trial as converted for accurate metrics
         },
       });
 
@@ -339,13 +376,13 @@ export const SubscriptionController = {
    */
   async cancelSubscription(req: Request, res: Response) {
     try {
-      const store = (req as any).store;
+      const storeId = (req as any).storeId;
 
-      logger.info('[Subscription] Cancelando assinatura', { storeId: store.id });
+      logger.info('[Subscription] Cancelando assinatura', { storeId });
 
       // Buscar subscription
       const subscription = await prisma.subscription.findUnique({
-        where: { storeId: store.id },
+        where: { storeId },
       });
 
       if (!subscription) {
@@ -378,7 +415,7 @@ export const SubscriptionController = {
 
       // Atualizar subscription no banco
       const updatedSubscription = await prisma.subscription.update({
-        where: { storeId: store.id },
+        where: { storeId },
         data: {
           status: 'CANCELLED',
           cancelledAt: new Date(),
@@ -389,7 +426,7 @@ export const SubscriptionController = {
       //有料 de graça seria problemático
 
       logger.info('[Subscription] Assinatura cancelada com sucesso', {
-        storeId: store.id,
+        storeId,
         subscriptionId: subscription.id,
       });
 

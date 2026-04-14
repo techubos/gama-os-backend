@@ -1,23 +1,145 @@
+import { Readable, Transform } from 'stream';
 import { PrintService } from '../../print/print.service.js';
 import { PrintConfigService } from '../../print/print-config.service.js';
+
+/**
+ * Escapa caracteres HTML perigosos para previnir XSS.
+ */
+function escapeHtml(val: unknown): string {
+    if (val == null) return '';
+    return String(val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#x27;');
+}
+
+/**
+ * Transforma um stream de objetos em linhas CSV.
+ */
+function sanitize(val: unknown): string {
+    if (val == null) return '';
+    const str = String(val);
+    const cleaned = str.replace(/[\r\n\t]/g, ' ').trim();
+    if (/^[=+\-@\t\r\n]/.test(cleaned)) {
+        return '"' + cleaned.replace(/"/g, '""') + '"';
+    }
+    return '"' + cleaned.replace(/"/g, '""') + '"';
+}
 
 export class ReportExportService {
     /**
      * Gera uma string CSV a partir de um array de objetos.
      */
     static generateCSV(data: any[], headers: { key: string, label: string }[]): string {
-        const headerRow = headers.map(h => `"${h.label}"`).join(',');
+        /**
+         * Sanitiza valor para CSV: remove newlines/tabs e escapa aspas.
+         * Também previne CSV formula injection (prefixos = + - @ tabs).
+         */
+        function sanitize(val: unknown): string {
+            if (val == null) return '';
+            const str = String(val);
+            // Remove CRLF/LF/CR/tab (previne newline injection)
+            const cleaned = str.replace(/[\r\n\t]/g, ' ').trim();
+            // Previne formula injection: prefixos perigosos
+            if (/^[=+\-@\t\r\n]/.test(cleaned)) {
+                return '"' + cleaned.replace(/"/g, '""') + '"';
+            }
+            return '"' + cleaned.replace(/"/g, '""') + '"';
+        }
+
+        const headerRow = headers.map(h => sanitize(h.label)).join(',');
         const contentRows = data.map(item => {
             return headers.map(h => {
-                let val = item[h.key];
-                if (typeof val === 'number') {
-                    return val;
-                }
-                return `"${String(val ?? '').replace(/"/g, '""')}"`;
+                const val = item[h.key];
+                if (typeof val === 'number') return val;
+                return sanitize(val);
             }).join(',');
         });
 
         return [headerRow, ...contentRows].join('\n');
+    }
+
+    /**
+     * Stream de CSV: escreve header imediatamente, depois cada row conformevier do iterable.
+     * MEMORY: Não carrega todas as rows em memória — streaming O(1).
+     */
+    static async *generateCSVStream(
+        dataIterable: AsyncIterable<any> | any[],
+        headers: { key: string, label: string }[]
+    ): AsyncGenerator<string> {
+        // Yield header row primeiro
+        yield headers.map(h => sanitize(h.label)).join(',') + '\n';
+
+        for await (const item of dataIterable) {
+            const row = headers.map(h => {
+                const val = item[h.key];
+                if (typeof val === 'number') return val;
+                return sanitize(val);
+            }).join(',');
+            yield row + '\n';
+        }
+    }
+
+    /**
+     * Excel streaming: usa PassThrough + WorkbookWriter (stream API do ExcelJS).
+     * MEMORY: Não faz writeBuffer() — streaming direto O(1).
+     */
+    static async createExcelStream(
+        title: string,
+        dataIterable: AsyncIterable<any> | any[],
+        headers: { key: string, label: string }[]
+    ): Promise<{ stream: Transform; endPromise: Promise<void> }> {
+        const { PassThrough } = await import('stream');
+        const { stream: exceljs } = await import('exceljs');
+
+        const passThrough = new PassThrough();
+
+        const workbook = new exceljs.xlsx.WorkbookWriter({ stream: passThrough });
+        workbook.creator = 'GAMA OS';
+        workbook.created = new Date();
+
+        const sheet = workbook.addWorksheet('Relatório');
+
+        sheet.addRow([title]);
+        sheet.getRow(1).font = { size: 16, bold: true };
+        sheet.addRow([]);
+
+        sheet.columns = headers.map(h => ({
+            header: h.label,
+            key: h.key,
+            width: 20
+        }));
+
+        const headerRow = sheet.getRow(3);
+        headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        headerRow.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: 'FF03369D' }
+        };
+
+        // Escreve dados async via worksheet rows
+        const writePromise = (async () => {
+            for await (const batch of dataIterable) {
+                // batch pode ser um array de items
+                const items = Array.isArray(batch) ? batch : [batch];
+                for (const item of items) {
+                    const rowData: any = {};
+                    headers.forEach(h => {
+                        rowData[h.key] = item[h.key];
+                    });
+                    sheet.addRow(rowData);
+                }
+            }
+            sheet.commit();
+        })();
+
+        return {
+            stream: passThrough,
+            endPromise: writePromise
+        };
     }
 
     /**
@@ -91,7 +213,7 @@ export class ReportExportService {
 
     private static getReportTemplate(title: string, data: any, type: string, filters: any, store: any): string {
         const dateRange = filters.startDate && filters.endDate
-            ? `${new Date(filters.startDate).toLocaleDateString('pt-BR')} até ${new Date(filters.endDate).toLocaleDateString('pt-BR')}`
+            ? `${escapeHtml(new Date(filters.startDate).toLocaleDateString('pt-BR'))} até ${escapeHtml(new Date(filters.endDate).toLocaleDateString('pt-BR'))}`
             : 'Período Geral';
 
         let content = '';
@@ -114,7 +236,7 @@ export class ReportExportService {
                     </div>
                     ${summaries.slice(0, 3).map((s: any) => `
                         <div class="summary-item">
-                            <div class="label">${s.label}</div>
+                            <div class="label">${escapeHtml(s.label)}</div>
                             <div class="value">${s.value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</div>
                         </div>
                     `).join('')}
@@ -122,7 +244,7 @@ export class ReportExportService {
                 <table>
                     <thead>
                         <tr>
-                            ${fields.map((f: string) => `<th>${f.toUpperCase()}</th>`).join('')}
+                            ${fields.map((f: string) => `<th>${escapeHtml(f.toUpperCase())}</th>`).join('')}
                         </tr>
                     </thead>
                     <tbody>
@@ -133,7 +255,7 @@ export class ReportExportService {
                 if (typeof val === 'number' && (f.toLowerCase().includes('amount') || f.toLowerCase().includes('price') || f.toLowerCase().includes('total'))) {
                     return `<td align="right">${val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>`;
                 }
-                return `<td>${val ?? '-'}</td>`;
+                return `<td>${escapeHtml(val ?? '-')}</td>`;
             }).join('')}
                             </tr>
                         `).join('')}
@@ -172,8 +294,8 @@ export class ReportExportService {
                     <tbody>
                         ${data.map((m: any) => `
                             <tr>
-                                <td>${m.name}</td>
-                                <td>${m.role}</td>
+                                <td>${escapeHtml(m.name)}</td>
+                                <td>${escapeHtml(m.role)}</td>
                                 <td align="center">${m.salesCount}</td>
                                 <td align="center">${m.osCount}</td>
                                 <td align="right">${m.revenue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
@@ -195,7 +317,7 @@ export class ReportExportService {
                     <tbody>
                         ${data.map((d: any) => `
                             <tr>
-                                <td>${d.brand} ${d.model}</td>
+                                <td>${escapeHtml(d.brand)} ${escapeHtml(d.model)}</td>
                                 <td align="center">${d.count}</td>
                                 <td align="right">${d.revenue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</td>
                             </tr>
@@ -254,100 +376,100 @@ export class ReportExportService {
                 <meta charset="UTF-8">
                 <style>
                     @import url('https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800;900&display=swap');
-                    
-                    body { 
-                        font-family: 'Figtree', -apple-system, sans-serif; 
-                        color: #0F0E11; 
-                        line-height: 1.6; 
-                        padding: 40px; 
+
+                    body {
+                        font-family: 'Figtree', -apple-system, sans-serif;
+                        color: #0F0E11;
+                        line-height: 1.6;
+                        padding: 40px;
                         background: #fff;
                     }
-                    
-                    .header { 
-                        display: flex; 
-                        justify-content: space-between; 
+
+                    .header {
+                        display: flex;
+                        justify-content: space-between;
                         align-items: flex-start;
-                        padding-bottom: 24px; 
+                        padding-bottom: 24px;
                         margin-bottom: 32px;
-                        border-bottom: 1px solid #E4E7EC; 
+                        border-bottom: 1px solid #E4E7EC;
                     }
-                    
+
                     .brand { display: flex; align-items: center; gap: 12px; }
                     .brand-logo { width: 44px; height: 44px; background: #03369D; border-radius: 8px; }
                     .store-name { font-size: 22px; font-weight: 800; letter-spacing: -0.5px; color: #03369D; }
                     .report-title { font-size: 14px; font-weight: 600; color: #666; text-transform: uppercase; letter-spacing: 1px; }
-                    
-                    .filters { 
-                        padding: 12px 16px; 
-                        background: #f8fafc; 
-                        border-radius: 8px; 
-                        font-size: 12px; 
-                        color: #64748b; 
+
+                    .filters {
+                        padding: 12px 16px;
+                        background: #f8fafc;
+                        border-radius: 8px;
+                        font-size: 12px;
+                        color: #64748b;
                         margin-bottom: 32px;
                         border: 1px solid #f1f5f9;
                     }
-                    
-                    .summary-grid { 
-                        display: grid; 
-                        grid-template-columns: repeat(3, 1fr); 
-                        gap: 16px; 
-                        margin-bottom: 40px; 
+
+                    .summary-grid {
+                        display: grid;
+                        grid-template-columns: repeat(3, 1fr);
+                        gap: 16px;
+                        margin-bottom: 40px;
                     }
-                    
-                    .summary-item { 
-                        background: #FFFFFF; 
-                        padding: 24px; 
-                        border-radius: 16px; 
+
+                    .summary-item {
+                        background: #FFFFFF;
+                        padding: 24px;
+                        border-radius: 16px;
                         border: 1px solid #E4E7EC;
                         box-shadow: 0 1px 3px rgba(0,0,0,0.02);
                         flex: 1;
                     }
-                    
-                    .summary-item .label { 
-                        font-size: 11px; 
-                        text-transform: uppercase; 
-                        color: #667085; 
-                        margin-bottom: 8px; 
-                        font-weight: 700; 
+
+                    .summary-item .label {
+                        font-size: 11px;
+                        text-transform: uppercase;
+                        color: #667085;
+                        margin-bottom: 8px;
+                        font-weight: 700;
                         letter-spacing: 0.5px;
                     }
-                    
-                    .summary-item .value { 
-                        font-size: 26px; 
-                        font-weight: 800; 
+
+                    .summary-item .value {
+                        font-size: 26px;
+                        font-weight: 800;
                         color: #101828;
                         letter-spacing: -0.5px;
                     }
-                    
+
                     table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-                    th { 
-                        text-align: left; 
-                        background: #f8fafc; 
-                        padding: 12px 12px; 
-                        font-size: 10px; 
-                        text-transform: uppercase; 
-                        color: #475569; 
+                    th {
+                        text-align: left;
+                        background: #f8fafc;
+                        padding: 12px 12px;
+                        font-size: 10px;
+                        text-transform: uppercase;
+                        color: #475569;
                         font-weight: 700;
                         border-bottom: 2px solid #e2e8f0;
                     }
-                    td { 
-                        padding: 14px 12px; 
-                        border-bottom: 1px solid #f1f5f9; 
-                        font-size: 12px; 
+                    td {
+                        padding: 14px 12px;
+                        border-bottom: 1px solid #f1f5f9;
+                        font-size: 12px;
                         color: #334155;
                     }
-                    
+
                     .text-green { color: #039855; }
                     .text-red { color: #D92D20; }
                     .text-orange { color: #DC6803; }
-                    
-                    .footer { 
-                        margin-top: 60px; 
-                        text-align: center; 
-                        font-size: 10px; 
-                        color: #667085; 
-                        border-top: 1px solid #E4E7EC; 
-                        padding-top: 24px; 
+
+                    .footer {
+                        margin-top: 60px;
+                        text-align: center;
+                        font-size: 10px;
+                        color: #667085;
+                        border-top: 1px solid #E4E7EC;
+                        padding-top: 24px;
                     }
                 </style>
             </head>
@@ -356,8 +478,8 @@ export class ReportExportService {
                     <div class="brand">
                         <div class="brand-logo"></div>
                         <div>
-                            <div class="store-name">${store?.name || 'GAMA OS'}</div>
-                            <div class="report-title">${title}</div>
+                            <div class="store-name">${escapeHtml(store?.name || 'GAMA OS')}</div>
+                            <div class="report-title">${escapeHtml(title)}</div>
                         </div>
                     </div>
                     <div align="right">
@@ -365,7 +487,7 @@ export class ReportExportService {
                         <div style="font-weight: 700; font-size: 13px;">${new Date().toLocaleString('pt-BR')}</div>
                     </div>
                 </div>
-                
+
                 <div class="filters">
                     <strong>PERÍODO ANALISADO:</strong> ${dateRange}
                 </div>

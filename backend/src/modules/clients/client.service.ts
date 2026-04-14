@@ -3,6 +3,32 @@ import { NotFoundError, ConflictError } from '../../utils/errors.js';
 import { CreateClientInput, UpdateClientInput, ListClientsInput } from './client.schemas.js';
 import { Prisma } from '@prisma/client';
 import { cacheService } from '../../services/cache.service.js';
+import { randomUUID, createHash } from 'crypto';
+import { sanitizeString } from '../../utils/validation.utils.js';
+
+/**
+ * Mask sensitive LGPD fields for API responses.
+ * CPF/CNPJ: show last 4 digits only
+ * Phone: mask middle digits
+ * Email: show domain only
+ */
+function maskPII(value: string | null | undefined, type: 'cpfCnpj' | 'phone' | 'email'): string {
+    if (!value) return '';
+    if (type === 'cpfCnpj') {
+        // Show last 4 chars (last 2 digits of CPF or CNPJ)
+        return '***.' + value.slice(-4);
+    }
+    if (type === 'phone') {
+        if (value.length <= 4) return '****';
+        return value.slice(0, 3) + '****' + value.slice(-2);
+    }
+    if (type === 'email') {
+        const [local, domain] = value.split('@');
+        if (!domain) return '***';
+        return local.slice(0, 2) + '***@' + domain;
+    }
+    return '***';
+}
 
 export class ClientService {
     /**
@@ -142,6 +168,7 @@ export class ClientService {
                 data: {
                     storeId,
                     ...input,
+                    portalToken: randomUUID(), // CRITICAL: Generated at creation for client portal access
                     email: input.email || null,
                     phone: input.phone || null,
                     phone2: input.phone2 || null,
@@ -237,7 +264,23 @@ export class ClientService {
             : null;
 
         return {
-            ...client,
+            id: client.id,
+            name: client.name,
+            cpfCnpj: maskPII(client.cpfCnpj, 'cpfCnpj'),
+            email: maskPII(client.email, 'email'),
+            phone: maskPII(client.phone, 'phone'),
+            phone2: maskPII(client.phone2, 'phone'),
+            birthDate: client.birthDate,
+            zipCode: client.zipCode,
+            street: client.street,
+            number: client.number,
+            complement: client.complement,
+            neighborhood: client.neighborhood,
+            city: client.city,
+            state: client.state,
+            deletedAt: client.deletedAt,
+            createdAt: client.createdAt,
+            updatedAt: client.updatedAt,
             metrics: {
                 totalOrders,
                 openOrders: osMetrics.open,
@@ -257,6 +300,8 @@ export class ClientService {
                 inactiveLevel: (client as any).inactiveLevel || 'none',
                 reactivatedAt: (client as any).reactivatedAt,
             },
+            serviceOrders: client.serviceOrders,
+            sales: client.sales,
         };
     }
 
@@ -264,53 +309,58 @@ export class ClientService {
      * Atualiza um cliente.
      */
     static async update(storeId: string, clientId: string, input: UpdateClientInput) {
-        // Verificar existência
-        const existing = await prisma.client.findFirst({
-            where: { id: clientId, storeId },
-        });
-
-        if (!existing) {
-            throw new NotFoundError('Client');
-        }
-
-        // Verificar duplicata de CPF/CNPJ
-        if (input.cpfCnpj && input.cpfCnpj !== existing.cpfCnpj) {
-            const duplicate = await prisma.client.findFirst({
-                where: { storeId, cpfCnpj: input.cpfCnpj, NOT: { id: clientId } },
+        // SECURITY FIX: Wrap in transaction to make check-and-update atomic (no TOCTOU gap)
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // Verificar existência
+            const existing = await tx.client.findFirst({
+                where: { id: clientId, storeId },
             });
-            if (duplicate) {
-                throw new ConflictError('Client with this CPF/CNPJ already exists');
+
+            if (!existing) {
+                throw new NotFoundError('Client');
             }
-        }
 
-        const updateData: Prisma.ClientUpdateInput = {};
-        if (input.name !== undefined) updateData.name = input.name;
-        if (input.email !== undefined) updateData.email = input.email || null;
-        if (input.phone !== undefined) updateData.phone = input.phone || null;
-        if (input.phone2 !== undefined) updateData.phone2 = input.phone2 || null;
-        if (input.cpfCnpj !== undefined) updateData.cpfCnpj = input.cpfCnpj || null;
-        if (input.birthDate !== undefined) updateData.birthDate = input.birthDate ? new Date(input.birthDate) : null;
-        if (input.zipCode !== undefined) updateData.zipCode = input.zipCode || null;
-        if (input.street !== undefined) updateData.street = input.street || null;
-        if (input.number !== undefined) updateData.number = input.number || null;
-        if (input.complement !== undefined) updateData.complement = input.complement || null;
-        if (input.neighborhood !== undefined) updateData.neighborhood = input.neighborhood || null;
-        if (input.city !== undefined) updateData.city = input.city || null;
-        if (input.state !== undefined) updateData.state = input.state || null;
-        if (input.notes !== undefined) updateData.notes = input.notes || null;
-        if (input.source !== undefined) updateData.source = input.source || null;
+            // Verificar duplicata de CPF/CNPJ
+            if (input.cpfCnpj && input.cpfCnpj !== existing.cpfCnpj) {
+                const duplicate = await tx.client.findFirst({
+                    where: { storeId, cpfCnpj: input.cpfCnpj, NOT: { id: clientId } },
+                });
+                if (duplicate) {
+                    throw new ConflictError('Client with this CPF/CNPJ already exists');
+                }
+            }
 
-        // SECURITY FIX: Update com storeId para garantir ownership
-        const client = await prisma.client.update({
-            where: { id: clientId, storeId },  // ✅ storeId impede modificação cross-tenant
-            data: updateData,
+            const updateData: Prisma.ClientUpdateInput = {};
+            if (input.name !== undefined) updateData.name = input.name;
+            if (input.email !== undefined) updateData.email = input.email || null;
+            if (input.phone !== undefined) updateData.phone = input.phone || null;
+            if (input.phone2 !== undefined) updateData.phone2 = input.phone2 || null;
+            if (input.cpfCnpj !== undefined) updateData.cpfCnpj = input.cpfCnpj || null;
+            if (input.birthDate !== undefined) updateData.birthDate = input.birthDate ? new Date(input.birthDate) : null;
+            if (input.zipCode !== undefined) updateData.zipCode = input.zipCode || null;
+            if (input.street !== undefined) updateData.street = input.street || null;
+            if (input.number !== undefined) updateData.number = input.number || null;
+            if (input.complement !== undefined) updateData.complement = input.complement || null;
+            if (input.neighborhood !== undefined) updateData.neighborhood = input.neighborhood || null;
+            if (input.city !== undefined) updateData.city = input.city || null;
+            if (input.state !== undefined) updateData.state = input.state || null;
+            if (input.notes !== undefined) updateData.notes = input.notes || null;
+            if (input.source !== undefined) updateData.source = input.source || null;
+
+            const client = await tx.client.update({
+                where: { id: clientId, storeId },
+                data: updateData,
+            });
+
+            return client;
+        }, {
+            isolationLevel: 'Serializable',
+        }).then(async (client: Prisma.ClientGetPayload<{}>) => {
+            // Invalidar cache after transaction commits
+            await cacheService.invalidateCache(`v1:${storeId}:client-list:*`);
+            await cacheService.invalidateCache(`v1:${storeId}:client-detail:*`);
+            return client;
         });
-
-        // Invalidar cache de lista e detail
-        await cacheService.invalidateCache(`v1:${storeId}:client-list:*`);
-        await cacheService.invalidateCache(`v1:${storeId}:client-detail:*`);
-
-        return client;
     }
 
     // ==========================================
@@ -331,24 +381,26 @@ export class ClientService {
      * @param reason - Motivo da solicitação (LGPD request, etc.)
      */
     static async anonymize(storeId: string, clientId: string, userId: string, reason: string): Promise<void> {
-        const client = await prisma.client.findFirst({
-            where: { id: clientId, storeId },
-        });
+        const sanitizedReason = sanitizeString(reason).slice(0, 500);
 
-        if (!client) {
-            throw new NotFoundError('Client');
-        }
-
-        // Gerar hash anônimo único para identificação (não-reversível sem o salt)
-        const crypto = await import('crypto');
-        const anonHash = crypto.createHash('sha256')
-            .update(`${clientId}:${Date.now()}:LGPD_ANON`)
-            .digest('hex').substring(0, 12);
-
-        const now = new Date();
-
-        // Anonimizar dados pessoais — TODOS os campos com PII
         await prisma.$transaction(async (ptx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race
+            const client = await ptx.client.findFirst({
+                where: { id: clientId, storeId },
+            });
+
+            if (!client) {
+                throw new NotFoundError('Client');
+            }
+
+            // Gerar hash anônimo único para identificação (não-reversível sem o salt)
+            const anonHash = createHash('sha256')
+                .update(`${clientId}:${Date.now()}:LGPD_ANON`)
+                .digest('hex').substring(0, 12);
+
+            const now = new Date();
+
+            // Anonimizar dados pessoais — TODOS os campos com PII
             await ptx.client.update({
                 where: { id: clientId, storeId },
                 data: {
@@ -378,30 +430,30 @@ export class ClientService {
                     isActive: false,
                 },
             });
-        });
 
-        // Audit log com dados da operação (sem PII)
-        const { AuditService } = await import('../../services/audit-service.js');
-        await AuditService.log({
-            storeId,
-            userId,
-            module: 'CLIENTS',
-            action: 'CLIENT_ANONYMIZED',
-            recordId: clientId,
-            recordType: 'Client',
-            previousData: {
-                originalId: clientId,
-                anonymizedHash: anonHash,
-                reason,
-                anonymizedAt: now.toISOString(),
-            },
-            newData: {
-                anonymizedHash: anonHash,
-                reason,
-                anonymizedAt: now.toISOString(),
-            },
-            riskLevel: 'HIGH',
-            metadata: { lgpdRequest: true, reason },
+            // Audit log com dados da operação (sem PII) — dentro da transação para atomicidade
+            const { AuditService } = await import('../../services/audit-service.js');
+            await AuditService.log({
+                storeId,
+                userId,
+                module: 'CLIENTS',
+                action: 'CLIENT_ANONYMIZED',
+                recordId: clientId,
+                recordType: 'Client',
+                previousData: {
+                    originalId: clientId,
+                    anonymizedHash: anonHash,
+                    reason: sanitizedReason,
+                    anonymizedAt: now.toISOString(),
+                },
+                newData: {
+                    anonymizedHash: anonHash,
+                    reason: sanitizedReason,
+                    anonymizedAt: now.toISOString(),
+                },
+                riskLevel: 'HIGH',
+                metadata: { lgpdRequest: true, reason: sanitizedReason },
+            });
         });
 
         // Invalidar todos os caches relacionados
@@ -428,28 +480,31 @@ export class ClientService {
             throw new NotFoundError('Client');
         }
 
-        // Buscar todos os dados relacionados
+        // Buscar todos os dados relacionados (LGPD export - limits prevent OOM on large datasets)
         const [serviceOrders, sales, warranties, interactions] = await Promise.all([
             prisma.serviceOrder.findMany({
                 where: { clientId, storeId },
                 orderBy: { createdAt: 'desc' },
+                take: 1000, // SECURITY: hard limit to prevent unbounded export DoS
             }),
             prisma.sale.findMany({
                 where: { clientId, storeId },
                 orderBy: { createdAt: 'desc' },
+                take: 1000, // SECURITY: hard limit to prevent unbounded export DoS
             }),
             prisma.warranty.findMany({
-                where: { clientId },
+                where: { clientId, storeId },
                 orderBy: { createdAt: 'desc' },
+                take: 500, // SECURITY: hard limit to prevent unbounded export DoS
             }),
             prisma.clientInteraction.findMany({
                 where: { clientId, storeId },
                 orderBy: { createdAt: 'desc' },
+                take: 1000, // SECURITY: hard limit to prevent unbounded export DoS
             }),
         ]);
 
-        // Dados do cliente (sem PII no export — apenas para própria loja)
-        // A exportação contém dados pessoais que devem ser tratados com cuidado
+        // Dados do cliente (com PII mascarado para LGPD Art. 18 - Portabilidade)
         const exportData = {
             meta: {
                 exportedAt: new Date().toISOString(),
@@ -461,19 +516,19 @@ export class ClientService {
             clientData: {
                 id: client.id,
                 name: client.name,
-                email: client.email,
-                phone: client.phone,
-                phone2: client.phone2,
-                cpfCnpj: client.cpfCnpj,
-                birthDate: client.birthDate,
+                email: maskPII(client.email, 'email'),
+                phone: maskPII(client.phone, 'phone'),
+                phone2: maskPII(client.phone2, 'phone'),
+                cpfCnpj: maskPII(client.cpfCnpj, 'cpfCnpj'),
+                birthDate: client.birthDate ? '**/**/****' : null, // Datas de nascimento são sensíveis - mascarar
                 address: {
-                    zipCode: client.zipCode,
-                    street: client.street,
-                    number: client.number,
-                    complement: client.complement,
-                    neighborhood: client.neighborhood,
-                    city: client.city,
-                    state: client.state,
+                    zipCode: '*****-***', // CEP mascarado para LGPD
+                    street: client.street || '',
+                    number: client.number || '',
+                    complement: client.complement || '',
+                    neighborhood: client.neighborhood || '',
+                    city: client.city || '',
+                    state: client.state || '',
                 },
                 createdAt: client.createdAt,
                 updatedAt: client.updatedAt,

@@ -4,6 +4,7 @@ import { authenticate } from './auth.js';
 import { injectTenant } from './tenant.js';
 import { tenantGuard } from './tenant-guard.js';
 import { requirePermission } from './permissions.js';
+import { validateCsrfToken } from './csrf.js';
 
 export const globalRbacMiddleware = (req: Request, res: Response, next: NextFunction) => {
     // Normalize path: remove trailing slashes for consistent matching
@@ -57,6 +58,7 @@ export const globalRbacMiddleware = (req: Request, res: Response, next: NextFunc
     // 2. injectTenant - extracts and validates storeId from JWT
     // 3. tenantGuard - validates storeId presence and format (defense in depth)
     // 4. requirePermission - validates permission
+    // 5. validateCsrfToken - validates CSRF token for mutative methods
     authenticate(req, res, (err?: any) => {
         if (err) return next(err);
 
@@ -71,9 +73,14 @@ export const globalRbacMiddleware = (req: Request, res: Response, next: NextFunc
 
                 // Apply RBAC based on registry
                 if (matchedModule.requiredPermission) {
-                    requirePermission(matchedModule.requiredPermission)(req, res, next);
+                    requirePermission(matchedModule.requiredPermission)(req, res, (permErr?: any) => {
+                        if (permErr) return next(permErr);
+                        // CSRF validation AFTER authentication and permissions
+                        validateCsrfToken(req, res, next);
+                    });
                 } else {
-                    next();
+                    // No specific permission required, but still validate CSRF for mutative methods
+                    validateCsrfToken(req, res, next);
                 }
             });
         });

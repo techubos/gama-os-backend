@@ -3,7 +3,11 @@ import { prisma } from '../../config/database.js';
 import { NotFoundError, AppError } from '../../utils/errors.js';
 import { logger } from '../../config/logger.js';
 import QRCode from 'qrcode';
-import DOMPurify from 'dompurify';
+import { JSDOM } from 'jsdom';
+import createDOMPurify from 'dompurify';
+
+const window = new JSDOM('').window;
+const DOMPurify = createDOMPurify(window);
 
 export interface PrintOptions {
     format: 'A4' | 'A5' | '80mm' | '52mm' | 'A4 · 2 Vias';
@@ -149,13 +153,9 @@ export class PrintService {
                     : `Erro ao gerar PDF: ${error.message}`,
                 timedOut ? 408 : 500
             );
-        } finally {
-            if (browser) {
-                await browser.close().catch((e: any) => {
-                    logger.error('Erro ao fechar browser do Puppeteer', { error: e?.message });
-                });
-            }
         }
+        // NOTE: Browser is NOT closed here - it's managed by the browser pool (getBrowser)
+        // which reuses browser instances for 10 minutes to avoid 150-300MB overhead per request.
     }
 
     static async getOSPrintData(storeId: string, osId: string) {
@@ -314,8 +314,9 @@ export class PrintService {
 
         if (!movement) throw new NotFoundError('Movimentação');
 
+        // SECURITY: Added storeId to prevent cross-tenant data leak
         const operator = await prisma.user.findUnique({
-            where: { id: movement.operatorId }
+            where: { id: movement.operatorId, storeId }
         });
 
         const store = await prisma.store.findUnique({
@@ -330,6 +331,10 @@ export class PrintService {
     }
 
     static async getClosingEmployeeData(storeId: string, employeeId: string, month: string) {
+        const [year, mon] = month.split('-').map(Number);
+        const startOfMonth = new Date(Date.UTC(year, mon - 1, 1, 0, 0, 0, 0));
+        const endOfMonth = new Date(Date.UTC(year, mon, 0, 23, 59, 59, 999));
+
         const employee = await prisma.user.findUnique({
             where: { id: employeeId, storeId },
             include: {
@@ -337,8 +342,8 @@ export class PrintService {
                     where: {
                         storeId,
                         createdAt: {
-                            gte: new Date(`${month}-01T00:00:00.000Z`),
-                            lte: new Date(new Date(`${month}-01`).getFullYear(), new Date(`${month}-01`).getMonth() + 1, 0, 23, 59, 59, 999)
+                            gte: startOfMonth,
+                            lte: endOfMonth
                         }
                     },
                     orderBy: { createdAt: 'desc' }
@@ -573,6 +578,7 @@ export class PrintService {
                     .format-80mm { width: 72mm; }
                     .format-52mm { width: 44mm; }
                     .format-a5 { width: 148mm; }
+                    .format-a4 { width: 210mm; }
                     .format-a4-2-vias { width: 210mm; }
 
                     .header { display: flex; justify-content: space-between; align-items: flex-start; }
@@ -613,7 +619,7 @@ export class PrintService {
             </head>
             <body class="${modelClass}">
                 <div class="print-container format-${formatClass}">
-                    ${options.watermark ? `<div class="watermark">${options.watermark}</div>` : ''}
+                    ${options.watermark ? `<div class="watermark">${String(options.watermark).replace(/<[^>]*>/g, '')}</div>` : ''}
                     ${finalContent}
                 </div>
             </body>
@@ -709,7 +715,7 @@ export class PrintService {
             <div class="signatures">
                 <div class="sig-block">
                     <div class="sig-line">Assinatura do Cliente</div>
-                    <div style="font-size: 9px; margin-top: 4px;">CPF: ${data.client?.cpf || '__________________'}</div>
+                    <div style="font-size: 9px; margin-top: 4px;">CPF: ${data.client?.cpfCnpj || '__________________'}</div>
                 </div>
                 <div class="sig-block">
                     <div class="sig-line">Responsável pela Loja</div>
@@ -813,7 +819,7 @@ export class PrintService {
                     </div>
                     <div class="field">
                         <div class="field-label">Endereço</div>
-                        <div class="field-value">${os.client?.address || '---'}</div>
+                        <div class="field-value">${os.client?.street ? os.client.street + (os.client.number ? ', ' + os.client.number : '') + (os.client.complement ? ' ' + os.client.complement : '') + (os.client.neighborhood || os.client.city ? ' - ' + (os.client.neighborhood || '') + (os.client.city ? ', ' + os.client.city : '') : '') : '---'}</div>
                     </div>
                 </div>
                 ` : ''}
@@ -834,12 +840,12 @@ export class PrintService {
                 <div class="${gridClass}" style="margin-top: 8px;">
                     <div class="field">
                         <div class="field-label">Senha / Padrão</div>
-                        <div class="field-value">${os.devicePassword || 'Não informada'}</div>
+                        <div class="field-value">${os.devicePassword ? 'Sim' : 'Não informada'}</div>
                     </div>
                     ${!isCompact ? `
                     <div class="field">
-                        <div class="field-label">Condições Visuais</div>
-                        <div class="field-value">${os.visualCondition || '---'}</div>
+                        <div class="field-label">Condições do Aparelho</div>
+                        <div class="field-value">${os.deviceCondition || '---'}</div>
                     </div>
                     ` : ''}
                 </div>
@@ -854,12 +860,12 @@ export class PrintService {
             <div class="section">
                 <div class="section-title">Checklist de Entrada</div>
                 <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;">
-                    ${Object.entries(os.checklist).map(([key, value]) => `
+                    ${(Array.isArray(os.checklist) ? os.checklist : JSON.parse(os.checklist || '[]')).map((entry: any) => `
                         <div style="font-size: 9px; display: flex; align-items: center; gap: 4px;">
                             <div style="width: 10px; height: 10px; border: 1px solid #000; display: flex; align-items: center; justify-content: center; font-size: 8px;">
-                                ${value ? 'X' : ''}
+                                ${entry.status === 'ok' ? '✓' : entry.status === 'nok' ? '✗' : '-'}
                             </div>
-                            <span style="text-transform: capitalize;">${key.replace(/([A-Z])/g, ' $1')}</span>
+                            <span style="text-transform: capitalize;">${entry.item.replace(/([A-Z])/g, ' $1')}</span>
                         </div>
                     `).join('')}
                 </div>
@@ -1119,6 +1125,10 @@ export class PrintService {
                         ${data.quantity > 0 ? '+' : ''}${data.quantity}
                     </div>
                 </div>
+                <div class="field" style="margin-top:8px">
+                    <div class="field-label">Responsável</div>
+                    <div class="field-value">${data.operator?.name || data.operatorName || '---'}</div>
+                </div>
             </div>
         `;
     }
@@ -1148,7 +1158,8 @@ export class PrintService {
     }
 
     private static getClosingTemplate(data: any, options: PrintOptions) {
-        const employee = data.employee || {};
+        // FIX: getClosingEmployeeData spreads employee properties directly into data (no {employee: {...}} wrapper)
+        const employee = data;
         const commissions = employee.commissions || [];
         const baseSalary = Number(employee.baseSalary || 0);
         const totalCommissions = Number(employee.totalCommissions || 0);

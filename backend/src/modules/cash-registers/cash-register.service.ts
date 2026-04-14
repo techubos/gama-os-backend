@@ -62,7 +62,7 @@ export class CashRegisterService {
         });
 
         let totalSales = 0;
-        let maxIn = -1;
+        let maxIn = 0;
         let bestRegister: typeof closedRegisters[0] | null = null;
 
         for (const r of closedRegisters) {
@@ -83,7 +83,7 @@ export class CashRegisterService {
             totalSales,
             avgDaily,
             bestRegister,
-            bestRegisterTotal: maxIn === -1 ? 0 : maxIn,
+            bestRegisterTotal: maxIn,
             differences,
             totalDifferences,
             count: closedRegisters.length
@@ -166,7 +166,8 @@ export class CashRegisterService {
                     }
                 }
             },
-            select: { id: true, osNumber: true }
+            select: { id: true, osNumber: true },
+            take: 100, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         if (osWithPendingPayment.length > 0) {
@@ -177,9 +178,16 @@ export class CashRegisterService {
             });
         }
 
-        // 2. Verificar OS abertas há mais de 2 dias sem movimento
-        const twoDaysAgo = new Date();
-        twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
+        // 2. Verificar OS abertas há mais de 2 dias sem movimento (UTC)
+        const now = new Date();
+        const twoDaysAgo = new Date(Date.UTC(
+            now.getUTCFullYear(),
+            now.getUTCMonth(),
+            now.getUTCDate() - 2,
+            now.getUTCHours(),
+            now.getUTCMinutes(),
+            now.getUTCSeconds()
+        ));
 
         const staleOS = await prisma.serviceOrder.findMany({
             where: {
@@ -187,7 +195,8 @@ export class CashRegisterService {
                 status: { in: ['IN_PROGRESS', 'PENDING', 'WAITING_APPROVAL'] },
                 updatedAt: { lt: twoDaysAgo }
             },
-            select: { id: true, osNumber: true }
+            select: { id: true, osNumber: true },
+            take: 100, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         if (staleOS.length > 0) {
@@ -204,7 +213,7 @@ export class CashRegisterService {
     static async open(storeId: string, operatorId: string, input: OpenCashRegisterInput) {
         // ✅ ATOMIC: Verificar e criar caixa dentro da mesma transação com isolamento Serializable
         // Usa $executeRaw para garantir isolamento SERIALIZABLE real (Prisma $transaction ignora o parâmetro)
-        const cashRegister = await prisma.$transaction(async (tx) => {
+        const cashRegister = await prisma.$transaction(async (tx: any) => {
             await tx.$executeRaw`BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
             try {
@@ -258,7 +267,7 @@ export class CashRegisterService {
         // TRANSAÇÃO ATÔMICA COMPLETA: VERIFICAÇÃO + CRIAÇÃO
         // Garante que movimento não seja criado em caixa fechado
         // ─────────────────────────────────────────────────────────────
-        const movement = await prisma.$transaction(async (tx) => {
+        const movement = await prisma.$transaction(async (tx: any) => {
             // Usa $executeRaw para garantir isolamento SERIALIZABLE real
             await tx.$executeRaw`BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
@@ -334,7 +343,7 @@ export class CashRegisterService {
         // TRANSAÇÃO ATÔMICA COMPLETA: BUSCA + CÁLCULO + FECHAMENTO
         // ISOLATION: Serializable para prevenir race conditions
         // ─────────────────────────────────────────────────────────────
-        const result = await prisma.$transaction(async (tx) => {
+        const result = await prisma.$transaction(async (tx: any) => {
             // Usa $executeRaw para garantir isolamento SERIALIZABLE real
             await tx.$executeRaw`BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE`;
 
@@ -384,14 +393,14 @@ export class CashRegisterService {
 
                 // 3. Atualizar registro do caixa
                 const register = await tx.cashRegister.update({
-                    where: { id: current.id },
+                    where: { id: current.id, storeId }, // SECURITY: added storeId defense-in-depth
                     data: {
                         status: CashStatus.CLOSED,
                         closedAt: new Date(),
                         closingBalance: expectedBalance,
                         countedBalance: input.countedBalance,
                         difference: difference,
-                        differenceNote: input.closingNote,
+                        differenceNote: input.differenceReason,
                         summary: {
                             totalIn,
                             totalOut,

@@ -110,57 +110,85 @@ export class PeriodService {
     }
 
     static async closeMonth(storeId: string, month: number, year: number, userId: string) {
-        logger.info('CAIXA_FECHADO', {
-            storeId, month, year, closedBy: userId, timestamp: new Date().toISOString()
-        });
+        // SECURITY: Role check must be inside transaction to prevent privilege escalation
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // Verify role inside transaction
+            const user = await tx.user.findUnique({ where: { id: userId, storeId } });
+            if (!user || !['SUPER_ADMIN', 'OWNER'].includes(user.role)) {
+                throw new AppError('Apenas proprietários ou administradores podem fechar períodos.', 403, 'CLOSE_FORBIDDEN_ROLE');
+            }
 
-        const result = await prisma.financialPeriod.upsert({
-            where: { storeId_month_year: { storeId, month, year } },
-            update: { status: 'CLOSED', closedAt: new Date(), closedBy: userId },
-            create: { storeId, month, year, status: 'CLOSED', closedAt: new Date(), closedBy: userId }
-        });
+            // ─────────────────────────────────────────────────────────────
+            // BLINDAGEM: Verificar se já está fechado (idempotência)
+            // ─────────────────────────────────────────────────────────────
+            const existing = await tx.financialPeriod.findUnique({
+                where: { storeId_month_year: { storeId, month, year } }
+            });
+            if (existing?.status === 'CLOSED') {
+                throw new AppError(`O período ${month}/${year} já está fechado.`, 409, 'PERIOD_ALREADY_CLOSED');
+            }
 
-        const { SnapshotService } = await import('./snapshot.service.js');
-        const snapshot = await SnapshotService.capture(storeId, month, year);
+            logger.info('CAIXA_FECHADO', {
+                storeId, month, year, closedBy: userId, timestamp: new Date().toISOString()
+            });
 
-        const { GoalRewardEngine } = await import('../goals/goal-reward.engine.js');
-        await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const result = await tx.financialPeriod.upsert({
+                where: { storeId_month_year: { storeId, month, year } },
+                update: { status: 'CLOSED', closedAt: new Date(), closedBy: userId },
+                create: { storeId, month, year, status: 'CLOSED', closedAt: new Date(), closedBy: userId }
+            });
+
+            const { SnapshotService } = await import('./snapshot.service.js');
+            const snapshot = await SnapshotService.capture(storeId, month, year);
+
+            const { GoalRewardEngine } = await import('../goals/goal-reward.engine.js');
             await GoalRewardEngine.evaluateAndPayGoals(tx, storeId, month, year, snapshot.data);
-        });
 
-        await AuditService.log({
-            storeId, userId, module: 'FINANCES', action: 'FINANCE_PERIOD_CLOSED',
-            recordType: 'FinancialPeriod', recordId: result.id,
-            metadata: { month, year, message: `Fechamento do mês ${month}/${year}` },
-            riskLevel: 'MEDIUM'
-        });
+            await AuditService.log({
+                storeId, userId, module: 'FINANCES', action: 'FINANCE_PERIOD_CLOSED',
+                recordType: 'FinancialPeriod', recordId: result.id,
+                metadata: { month, year, message: `Fechamento do mês ${month}/${year}` },
+                riskLevel: 'MEDIUM'
+            });
 
-        return result;
+            return result;
+        });
     }
 
     static async openMonth(storeId: string, month: number, year: number, userId: string, reason: string) {
-        logger.info('CAIXA_ABERTO', {
-            storeId, month, year, openedBy: userId, reason, timestamp: new Date().toISOString()
-        });
-
-        const user = await prisma.user.findUnique({ where: { id: userId, storeId } });
-        if (!user || !['SUPER_ADMIN', 'OWNER'].includes(user.role)) {
-            throw new AppError('Reabertura restrita: Apenas proprietários ou administradores-mor podem reabrir períodos.', 403, 'REOPEN_FORBIDDEN_ROLE');
-        }
-
-        const periodStr = `${year}-${String(month).padStart(2, '0')}`;
-        const paidBonuses = await prisma.commission.count({
-            where: { storeId, period: periodStr, goalId: { not: null }, status: 'PAID' }
-        });
-
-        if (paidBonuses > 0) {
-            throw new AppError(
-                `Reabertura Bloqueada: O período ${month}/${year} possui pagamentos de comissões/bônus de meta que já foram liquidados.`,
-                422, 'REOPEN_BLOCKED_PAID_BONUSES'
-            );
-        }
-
         return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Role check inside transaction to prevent privilege escalation
+            const user = await tx.user.findUnique({ where: { id: userId, storeId } });
+            if (!user || !['SUPER_ADMIN', 'OWNER'].includes(user.role)) {
+                throw new AppError('Reabertura restrita: Apenas proprietários ou administradores-mor podem reabrir períodos.', 403, 'REOPEN_FORBIDDEN_ROLE');
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // BLINDAGEM: Verificar se já está aberto (idempotência)
+            // ─────────────────────────────────────────────────────────────
+            const existing = await tx.financialPeriod.findUnique({
+                where: { storeId_month_year: { storeId, month, year } }
+            });
+            if (existing?.status === 'OPEN') {
+                throw new AppError(`O período ${month}/${year} já está aberto.`, 409, 'PERIOD_ALREADY_OPEN');
+            }
+
+            const periodStr = `${year}-${String(month).padStart(2, '0')}`;
+            const paidBonuses = await tx.commission.count({
+                where: { storeId, period: periodStr, goalId: { not: null }, status: 'PAID' }
+            });
+
+            if (paidBonuses > 0) {
+                throw new AppError(
+                    `Reabertura Bloqueada: O período ${month}/${year} possui pagamentos de comissões/bônus de meta que já foram liquidados.`,
+                    422, 'REOPEN_BLOCKED_PAID_BONUSES'
+                );
+            }
+
+            logger.info('CAIXA_ABERTO', {
+                storeId, month, year, openedBy: userId, reason, timestamp: new Date().toISOString()
+            });
+
             const result = await tx.financialPeriod.upsert({
                 where: { storeId_month_year: { storeId, month, year } },
                 update: { status: 'OPEN', closedAt: null, closedBy: null },

@@ -34,3 +34,22 @@ export interface PdvCalculationResultV2 {
     margin: number;
     itemsDetailed: Array<PdvItemV2 & { total: number; subtotal: number }>;
 }
+
+/**
+ * Input to FinancialEngineV2 with support for pre-computed card fees
+ * (allows V2 to use machine-specific DB rates instead of hardcoded defaults).
+ */
+export interface FinancialEngineV2Input {
+    items: PdvItemV2[];
+    payments: PdvPaymentV2[];
+    globalDiscountPct: number;
+    tradeInValue: number;
+    productCosts: Record<string, number>;
+    productsMap?: Record<string, { salePrice: number; costPrice: number }>;
+    /**
+     * Optional pre-computed fees per payment index.
+     * When provided, the engine uses these instead of computing hardcoded rates.
+     * Structure: { [paymentIndex: number]: { feeAmount: number; netAmount: number } }
+     */
+    preComputedFees?: Record<number, { feeAmount: number; netAmount: number }>;
+}

@@ -93,6 +93,31 @@ export const refreshSchema = z.object({
         .min(1, 'Refresh token is required'),
 });
 
+export const forgotPasswordSchema = z.object({
+    email: z
+        .string()
+        .email('Invalid email address')
+        .max(255, 'Email too long')
+        .toLowerCase()
+        .trim(),
+});
+
+export const resetPasswordSchema = z.object({
+    token: z
+        .string()
+        .min(1, 'Token is required'),
+    newPassword: z
+        .string()
+        .min(8, 'Password must be at least 8 characters')
+        .max(128, 'Password too long')
+        .regex(
+            /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/,
+            'Password must contain at least one lowercase, one uppercase, and one digit'
+        ),
+});
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type RefreshInput = z.infer<typeof refreshSchema>;
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
+export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;

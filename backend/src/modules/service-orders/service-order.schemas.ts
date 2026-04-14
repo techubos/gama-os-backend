@@ -32,11 +32,11 @@ export const createServiceOrderSchema = z.object({
         productId: z.string().optional(),
         quantity: z.number().int().min(1).default(1),
     })).optional(),
-    // Valores em CENTAVOS
-    laborCost: z.number().int().min(0).default(0),
-    partsCost: z.number().int().min(0).default(0),
-    discount: z.number().int().min(0).default(0),
-    additionalCost: z.number().int().min(0).default(0),
+    // Valores em CENTAVOS — protection-in-depth
+    laborCost: z.number().int().min(0).max(99999999999).default(0),
+    partsCost: z.number().int().min(0).max(99999999999).default(0),
+    discount: z.number().int().min(0).max(99999999999).default(0),
+    additionalCost: z.number().int().min(0).max(99999999999).default(0),
     // Garantia
     warrantyDays: z.number().int().min(0).default(90),
     // Notas
@@ -79,10 +79,10 @@ export const updateServiceOrderSchema = z.object({
         item: z.string(),
         status: z.enum(['ok', 'nok', 'na']),
     })).optional(),
-    laborCost: z.number().int().min(0).optional(),
-    partsCost: z.number().int().min(0).optional(),
-    discount: z.number().int().min(0).optional(),
-    additionalCost: z.number().int().min(0).optional(),
+    laborCost: z.number().int().min(0).max(99999999999).optional(),
+    partsCost: z.number().int().min(0).max(99999999999).optional(),
+    discount: z.number().int().min(0).max(99999999999).optional(),
+    additionalCost: z.number().int().min(0).max(99999999999).optional(),
     warrantyDays: z.number().int().min(0).optional(),
     internalNotes: z.string().optional(),
     estimatedDate: z.string().optional(),
@@ -116,7 +116,7 @@ export const updateKanbanSchema = z.object({
 // SCHEMAS DE PAGAMENTO
 // ============================
 export const createPaymentSchema = z.object({
-    amount: z.number().int().min(1, 'Amount must be at least 1 centavo'),
+    amount: z.number().int().min(1).max(99999999999, 'Amount exceeds safe limit'),
     method: z.enum(['CASH', 'PIX', 'CREDIT_CARD', 'DEBIT_CARD', 'BANK_TRANSFER', 'INSTALLMENT', 'OTHER']),
     installments: z.number().int().min(1).default(1),
     machineId: z.string().cuid('ID da máquina inválido').optional(),
@@ -139,8 +139,9 @@ export const listServiceOrdersSchema = z.object({
 
 export const calculatePaymentSchema = z.object({
     method: z.enum(['CASH', 'PIX', 'CREDIT_CARD', 'DEBIT_CARD', 'BANK_TRANSFER', 'INSTALLMENT', 'OTHER']),
-    amount: z.number().int().min(1),
-    installments: z.number().int().min(1).default(1),
+    amount: z.number().int().min(1).max(99999999999),
+    installments: z.number().int().min(1).max(48).default(1),
+    machineId: z.string().cuid('ID da máquina inválido').optional(), // Se fornecido, usa taxa real da máquina
     isRepasse: z.boolean().default(false),
 });
 

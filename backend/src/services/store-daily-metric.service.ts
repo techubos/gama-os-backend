@@ -30,7 +30,8 @@ export class StoreDailyMetricService {
 
     static async recordSaleCancel(tx: any, storeId: string, netAmount: number, costAmount: number) {
         const date = this.getTodayNormalized();
-        const profit = Math.max(0, netAmount - costAmount);
+        // NÃO usar Math.max(0,...) - valores negativos são VÁLIDOS (vendas亏本, cancelamentos com ajustes)
+        const profit = netAmount - costAmount;
 
         await tx.storeDailyMetric.upsert({
             where: { storeId_date: { storeId, date } },

@@ -4,8 +4,57 @@ import { AppError } from '../../utils/errors.js';
 import { Prisma } from '@prisma/client';
 import { QuoteStatus } from '@prisma/client';
 import { isValidLossReason } from '../crm/crm.constants.js';
+import crypto from 'crypto';
+import { env } from '../../config/env.js';
 // O enum do QuoteItemType será importado quando usado, ou ignorado caso a validação manual seja feita.
 
+/**
+ * Creates a cryptographically signed portal token for quote sharing.
+ * Use this when generating portal links to send to clients.
+ */
+export function createSignedPortalToken(storeId: string, quoteId: string, expiresInHours = 72): string {
+    const exp = Math.floor(Date.now() / 1000) + expiresInHours * 3600;
+    const payload = JSON.stringify({ storeId, quoteId, exp });
+    const sig = crypto.createHmac('sha256', env.JWT_SECRET).update(payload).digest('hex');
+    return Buffer.from(JSON.stringify({ storeId, quoteId, exp, sig })).toString('base64');
+}
+
+/**
+ * Validates a signed portal token. Returns storeId if valid, null if invalid.
+ * CRITICAL: Verifies HMAC-SHA256 signature to prevent token forgery.
+ */
+async function validateSignedPortalToken(token: string, quoteId: string): Promise<string | null> {
+    try {
+        let decoded: { storeId?: string; quoteId?: string; exp?: number; sig?: string };
+        try {
+            decoded = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
+        } catch {
+            return null;
+        }
+        if (!decoded.storeId || !decoded.sig) return null;
+
+        // CRITICAL: Verify HMAC signature
+        const payload = JSON.stringify({ storeId: decoded.storeId, quoteId: decoded.quoteId, exp: decoded.exp });
+        const expectedSig = crypto.createHmac('sha256', env.JWT_SECRET).update(payload).digest('hex');
+        if (!crypto.timingSafeEqual(Buffer.from(decoded.sig), Buffer.from(expectedSig))) {
+            return null; // Signature mismatch — token forged
+        }
+
+        // Check expiration
+        if (decoded.exp && Date.now() > decoded.exp * 1000) {
+            return null;
+        }
+
+        // Verify token is for this quote
+        if (decoded.quoteId && decoded.quoteId !== quoteId) {
+            return null;
+        }
+
+        return decoded.storeId;
+    } catch {
+        return null;
+    }
+}
 
 export class QuoteService {
     static async getNextNumber(storeId: string): Promise<number> {
@@ -35,7 +84,7 @@ export class QuoteService {
         }
         const productIds = [...allProductIds];
         const products = productIds.length > 0
-            ? await prisma.product.findMany({ where: { id: { in: productIds }, storeId } })
+            ? await prisma.product.findMany({ where: { id: { in: productIds }, storeId }, take: 500 })
             : [];
         const productMap = new Map(products.map((p: any) => [p.id, p]));
 
@@ -307,43 +356,46 @@ export class QuoteService {
     }
 
     static async updateStatus(storeId: string, quoteId: string, status: QuoteStatus, lostReason?: string) {
-        const quote = await prisma.quote.findFirst({ where: { id: quoteId, storeId } });
-        if (!quote) throw new AppError('Orçamento não encontrado.', 404);
-        if (quote.status === 'CONVERTED') {
-            throw new AppError('Não é possível retroceder status de um orçamento já convertido.');
-        }
-
-        // State machine validation
-        const validTransitions: Record<string, string[]> = {
-            'DRAFT': ['SENT', 'APPROVED', 'REJECTED'],
-            'SENT': ['APPROVED', 'REJECTED', 'DRAFT'],
-            'APPROVED': ['CONVERTED'],
-            'REJECTED': ['DRAFT', 'SENT'],
-            'CONVERTED': [],
-        };
-
-        const allowed = validTransitions[quote.status];
-        if (!allowed || !allowed.includes(status)) {
-            throw new AppError(
-                `Transição de ${quote.status} para ${status} não é permitida`,
-                400,
-                'INVALID_STATUS_TRANSITION'
-            );
-        }
-
-        // Clear lostReason when leaving REJECTED status
-        const newLostReason = (quote.status === 'REJECTED' && status !== 'REJECTED')
-            ? null
-            : (status === 'REJECTED' ? (lostReason && isValidLossReason(lostReason) ? lostReason : 'OTHER') : quote.lostReason);
-
-        return prisma.quote.update({
-            where: { id: quoteId, storeId },
-            data: {
-                status,
-                lostReason: newLostReason,
-                lostAt: status === 'REJECTED' ? (quote.lostAt || new Date()) : quote.lostAt,
-                lastContactAt: new Date() // Qualquer mudança de status conta como contato comercial
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race on status
+            const quote = await tx.quote.findFirst({ where: { id: quoteId, storeId } });
+            if (!quote) throw new AppError('Orçamento não encontrado.', 404);
+            if (quote.status === 'CONVERTED') {
+                throw new AppError('Não é possível retroceder status de um orçamento já convertido.');
             }
+
+            // State machine validation
+            const validTransitions: Record<string, string[]> = {
+                'DRAFT': ['SENT', 'APPROVED', 'REJECTED'],
+                'SENT': ['APPROVED', 'REJECTED', 'DRAFT'],
+                'APPROVED': ['CONVERTED'],
+                'REJECTED': ['DRAFT', 'SENT'],
+                'CONVERTED': [],
+            };
+
+            const allowed = validTransitions[quote.status];
+            if (!allowed || !allowed.includes(status)) {
+                throw new AppError(
+                    `Transição de ${quote.status} para ${status} não é permitida`,
+                    400,
+                    'INVALID_STATUS_TRANSITION'
+                );
+            }
+
+            // Clear lostReason when leaving REJECTED status
+            const newLostReason = (quote.status === 'REJECTED' && status !== 'REJECTED')
+                ? null
+                : (status === 'REJECTED' ? (lostReason && isValidLossReason(lostReason) ? lostReason : 'OTHER') : quote.lostReason);
+
+            return tx.quote.update({
+                where: { id: quoteId, storeId },
+                data: {
+                    status,
+                    lostReason: newLostReason,
+                    lostAt: status === 'REJECTED' ? (quote.lostAt || new Date()) : quote.lostAt,
+                    lastContactAt: new Date() // Qualquer mudança de status conta como contato comercial
+                }
+            });
         });
     }
 
@@ -359,26 +411,23 @@ export class QuoteService {
     }
 
     static async convertToOrder(storeId: string, quoteId: string, technicianId: string, scenarioId: string) {
-        const quote = await prisma.quote.findFirst({
-            where: { id: quoteId, storeId },
-            include: { scenarios: { include: { items: true } }, convertedToOs: { select: { id: true } } }
-        });
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            // SECURITY: Read inside transaction to prevent TOCTOU race on concurrent converts
+            const quote = await tx.quote.findFirst({
+                where: { id: quoteId, storeId },
+                include: { scenarios: { include: { items: true } }, convertedToOs: { select: { id: true } } }
+            });
 
-        if (!quote) throw new AppError('Orçamento não encontrado.', 404);
-        if (quote.status === 'CONVERTED' || quote.convertedToOs) {
-            throw new AppError('Este orçamento já foi convertido.');
-        }
-        if (!quote.clientId) {
-            throw new AppError('Um orçamento só pode virar Ordem de Serviço se possuir um Cliente vinculado.');
-        }
+            if (!quote) throw new AppError('Orçamento não encontrado.', 404);
+            if (quote.status === 'CONVERTED' || quote.convertedToOs) {
+                throw new AppError('Este orçamento já foi convertido.');
+            }
+            if (!quote.clientId) {
+                throw new AppError('Um orçamento só pode virar Ordem de Serviço se possuir um Cliente vinculado.');
+            }
 
-        const chosenScenario = quote.scenarios?.find((s: any) => s.id === scenarioId);
-        if (!chosenScenario) throw new AppError('O cenário orçamentário selecionado não existe.');
-
-        return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-            // ✅ CORRIGIDO: Usar OSSequence via SequenceService (era TaskSequence — causa da dessincronização P2002)
-            const { SequenceService } = await import('../../services/sequence.service.js');
-            const osNumber = await SequenceService.getNextNumber(tx, storeId, 'OS');
+            const chosenScenario = quote.scenarios?.find((s: any) => s.id === scenarioId);
+            if (!chosenScenario) throw new AppError('O cenário orçamentário selecionado não existe.');
 
             // Converter itens do cenário em itens da OS
             // Em uma OS, price armazena o net unit (gross_unit - descontos) de forma distribuida para simples renderização
@@ -392,6 +441,10 @@ export class QuoteService {
                     quantity: item.quantity
                 };
             });
+
+            // ✅ CORRIGIDO: Usar OSSequence via SequenceService (era TaskSequence — causa da dessincronização P2002)
+            const { SequenceService } = await import('../../services/sequence.service.js');
+            const osNumber = await SequenceService.getNextNumber(tx, storeId, 'OS');
 
             // Cria Order
             const newOrder = await tx.serviceOrder.create({
@@ -460,8 +513,8 @@ export class QuoteService {
      */
     static async getDashboardStats(storeId: string, startDate?: Date, endDate?: Date) {
         const now = new Date();
-        const start = startDate || new Date(now.getFullYear(), now.getMonth(), 1);
-        const end = endDate || new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+        const start = startDate || new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
+        const end = endDate || new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0, 23, 59, 59, 999));
 
         // PERFORMANCE FIX: Use SQL aggregation for dashboard stats instead of loading 2000 records
         // Calculate stats directly in database to avoid memory issues
@@ -683,12 +736,36 @@ export class QuoteService {
 
     /**
      * PUBLIC API - Busca orçamento para página pública (sem autenticação)
+     * SECURITY: Token HMAC validation ensures only authorized clients can view
      */
-    static async getPublicQuote(quoteId: string) {
+    static async getPublicQuote(quoteId: string, token?: string) {
+        // SECURITY: Validate signed token if provided
+        if (token) {
+            const storeId = await validateSignedPortalToken(token, quoteId);
+            if (!storeId) throw new AppError('Token inválido ou expirado.', 401);
+
+            // Fetch quote with storeId isolation
+            const quote = await prisma.quote.findFirst({
+                where: { id: quoteId, storeId },
+                include: {
+                    client: { select: { name: true, phone: true, cpfCnpj: true } },
+                    store: { select: { name: true, phone: true, address: true } },
+                    scenarios: {
+                        include: { items: true },
+                        orderBy: { isRecommended: 'desc' }
+                    }
+                }
+            });
+            if (!quote) throw new AppError('Orçamento não encontrado.', 404);
+            return quote;
+        }
+
+        // No token: allow public access to active quotes (for lead capture pages)
+        // Returns ONLY safe, non-sensitive data — NO PII (cpfCnpj, email, full address)
         const quote = await prisma.quote.findUnique({
             where: { id: quoteId },
             include: {
-                client: { select: { name: true, phone: true, cpfCnpj: true } },
+                client: { select: { name: true, phone: true } }, // ✅ NO cpfCnpj — PII masking
                 store: { select: { name: true, phone: true, address: true } },
                 scenarios: {
                     include: { items: true },
@@ -735,48 +812,54 @@ export class QuoteService {
 
     /**
      * PUBLIC API - Aprovar orçamento publicamente
+     * SECURITY: Token HMAC validation + storeId isolation prevents unauthorized approval
      */
-    static async approvePublicQuote(quoteId: string, scenarioId?: string) {
-        const quote = await prisma.quote.findUnique({
-            where: { id: quoteId },
-            include: { scenarios: true }
-        });
+    static async approvePublicQuote(quoteId: string, scenarioId: string | undefined, token: string) {
+        // SECURITY: Validate signed token
+        if (!token) throw new AppError('Token é obrigatório.', 401);
+        const storeId = await validateSignedPortalToken(token, quoteId);
+        if (!storeId) throw new AppError('Token inválido ou expirado.', 401);
 
-        if (!quote) throw new AppError('Orçamento não encontrado.', 404);
-
-        if (quote.status === 'APPROVED' || quote.status === 'CONVERTED') {
-            throw new AppError('Este orçamento já foi aprovado.');
-        }
-
-        if (quote.status === 'REJECTED') {
-            throw new AppError('Não é possível aprovar um orçamento rejeitado.');
-        }
-
-        // Verifica validade
-        if (quote.validUntil && new Date(quote.validUntil) < new Date()) {
-            throw new AppError('Este orçamento expirou e não pode mais ser aprovado.');
-        }
-
-        // Se scenarioId foi informado, marca o cenário como aprovado
-        if (scenarioId) {
-            const scenario = quote.scenarios.find((s: any) => s.id === scenarioId);
-            if (!scenario) throw new AppError('Cenário não encontrado.');
-
-            await prisma.quoteScenario.updateMany({
-                where: { quoteId },
-                data: { isRecommended: false }
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const quote = await tx.quote.findFirst({
+                where: { id: quoteId, storeId },
+                include: { scenarios: true }
             });
-            await prisma.quoteScenario.update({
-                where: { id: scenarioId },
-                data: { isRecommended: true }
-            });
-        }
 
-        return prisma.quote.update({
-            where: { id: quoteId },
-            data: {
-                status: 'APPROVED'
+            if (!quote) throw new AppError('Orçamento não encontrado.', 404);
+
+            if (quote.status === 'APPROVED' || quote.status === 'CONVERTED') {
+                throw new AppError('Este orçamento já foi aprovado.');
             }
+
+            if (quote.status === 'REJECTED') {
+                throw new AppError('Não é possível aprovar um orçamento rejeitado.');
+            }
+
+            if (quote.validUntil && new Date(quote.validUntil) < new Date()) {
+                throw new AppError('Este orçamento expirou e não pode mais ser aprovado.');
+            }
+
+            if (scenarioId) {
+                const scenario = quote.scenarios.find((s: any) => s.id === scenarioId);
+                if (!scenario) throw new AppError('Cenário não encontrado.');
+
+                await tx.quoteScenario.updateMany({
+                    where: { quoteId },
+                    data: { isRecommended: false }
+                });
+                await tx.quoteScenario.update({
+                    where: { id: scenarioId },
+                    data: { isRecommended: true }
+                });
+            }
+
+            return tx.quote.update({
+                where: { id: quoteId, storeId },
+                data: {
+                    status: 'APPROVED'
+                }
+            });
         });
     }
 
@@ -790,17 +873,17 @@ export class QuoteService {
 
         switch (period) {
             case 'week':
-                startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+                startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 7, 0, 0, 0, 0));
                 break;
             case 'quarter':
-                startDate = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1);
+                startDate = new Date(Date.UTC(now.getUTCFullYear(), Math.floor(now.getUTCMonth() / 3) * 3, 1, 0, 0, 0, 0));
                 break;
             case 'year':
-                startDate = new Date(now.getFullYear(), 0, 1);
+                startDate = new Date(Date.UTC(now.getUTCFullYear(), 0, 1, 0, 0, 0, 0));
                 break;
             case 'month':
             default:
-                startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+                startDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
         }
 
         const periodDuration = now.getTime() - startDate.getTime();
@@ -1011,26 +1094,34 @@ export class QuoteService {
 
     /**
      * PUBLIC API - Rejeitar orçamento publicamente
+     * SECURITY: Token HMAC validation + storeId isolation prevents unauthorized rejection
      */
-    static async rejectPublicQuote(quoteId: string, reason?: string) {
-        const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
+    static async rejectPublicQuote(quoteId: string, reason: string | undefined, token: string) {
+        // SECURITY: Validate signed token
+        if (!token) throw new AppError('Token é obrigatório.', 401);
+        const storeId = await validateSignedPortalToken(token, quoteId);
+        if (!storeId) throw new AppError('Token inválido ou expirado.', 401);
 
-        if (!quote) throw new AppError('Orçamento não encontrado.', 404);
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+            const quote = await tx.quote.findFirst({ where: { id: quoteId, storeId } });
 
-        if (quote.status === 'APPROVED' || quote.status === 'CONVERTED') {
-            throw new AppError('Não é possível rejeitar um orçamento já aprovado.');
-        }
+            if (!quote) throw new AppError('Orçamento não encontrado.', 404);
 
-        if (quote.status === 'REJECTED') {
-            throw new AppError('Este orçamento já foi rejeitado.');
-        }
-
-        return prisma.quote.update({
-            where: { id: quoteId },
-            data: {
-                status: 'REJECTED',
-                lostReason: reason || 'Cliente recusou via página pública'
+            if (quote.status === 'APPROVED' || quote.status === 'CONVERTED') {
+                throw new AppError('Não é possível rejeitar um orçamento já aprovado.');
             }
+
+            if (quote.status === 'REJECTED') {
+                throw new AppError('Este orçamento já foi rejeitado.');
+            }
+
+            return tx.quote.update({
+                where: { id: quoteId, storeId },
+                data: {
+                    status: 'REJECTED',
+                    lostReason: reason || 'Cliente recusou via página pública'
+                }
+            });
         });
     }
 
@@ -1051,7 +1142,8 @@ export class QuoteService {
                 status: 'SENT',
                 validUntil: { lt: now }
             },
-            select: { id: true }
+            select: { id: true },
+            take: 1000, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         if (expiredQuotes.length === 0) {
@@ -1098,7 +1190,8 @@ export class QuoteService {
                     take: 1
                 }
             },
-            orderBy: { updatedAt: 'desc' }
+            orderBy: { updatedAt: 'desc' },
+            take: 1000, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         const totalValue = quotes.reduce((sum: number, q: typeof quotes[number]) => {
@@ -1182,8 +1275,9 @@ export class QuoteService {
             
             if (productIds.length > 0) {
                 const products = await prisma.product.findMany({
-                    where: { id: { in: productIds } },
-                    select: { id: true, name: true, quantity: true }
+                    where: { id: { in: productIds }, storeId },
+                    select: { id: true, name: true, quantity: true },
+                    take: 200, // SECURITY: hard limit based on reasonable items per quote
                 });
 
                 const outOfStock = products.filter((p: typeof products[number]) => (p.quantity || 0) <= 0);
@@ -1236,23 +1330,34 @@ export class QuoteService {
 
         const DRIFT_THRESHOLD = 10; // 10%
         const itemsWithDrift: { name: string; oldPrice: number; newPrice: number; drift: number }[] = [];
-        
-        for (const item of scenario.items) {
+
+        // PERFORMANCE FIX: Batch fetch all products in single query instead of N queries
+        const scenarioItems = scenario.items as Array<{ productId: string | null; description: string | null; price: number }>;
+        const productIds = scenarioItems.map(i => i.productId).filter(Boolean) as string[];
+        const products = await prisma.product.findMany({
+            where: { id: { in: productIds }, storeId },
+            select: { id: true, name: true, price: true },
+            take: 200, // SECURITY: hard limit based on reasonable items per quote
+        });
+        // Define explicit type to avoid TS inference issues with Prisma selected types
+        type ProductPriceInfo = { id: string; name: string; price: number };
+        const productMap = new Map<string, ProductPriceInfo>(
+            products.map((p: ProductPriceInfo) => [p.id, p])
+        );
+
+        for (const item of scenarioItems) {
             if (!item.productId) continue;
 
-            const product = await prisma.product.findFirst({
-                where: { id: item.productId, storeId }
-            });
-
+            const product = productMap.get(item.productId);
             if (!product) continue;
 
             const oldPrice = item.price;
             const newPrice = product.price;
-            
+
             if (newPrice === 0) continue;
 
             const driftPercent = Math.abs((newPrice - oldPrice) / newPrice * 100);
-            
+
             if (driftPercent >= DRIFT_THRESHOLD) {
                 itemsWithDrift.push({
                     name: item.description || product.name,

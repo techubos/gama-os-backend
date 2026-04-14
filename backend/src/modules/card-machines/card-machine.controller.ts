@@ -8,7 +8,7 @@ export class CardMachineController {
         try {
             const authReq = req as AuthenticatedRequest;
             const result = await CardMachineService.list(authReq.storeId!);
-            res.json({ success: true, data: result });
+            res.json({ success: true, items: result });
         } catch (error) {
             next(error);
         }
@@ -18,7 +18,7 @@ export class CardMachineController {
         try {
             const authReq = req as AuthenticatedRequest;
             const machine = await CardMachineService.getById(authReq.storeId!, req.params.id as string);
-            res.json({ success: true, data: machine });
+            res.json({ success: true, items: machine });
         } catch (error) {
             next(error);
         }
@@ -27,11 +27,12 @@ export class CardMachineController {
     static async create(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const machine = await CardMachineService.create(authReq.storeId!, req.body);
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'CARD_MACHINE_CREATED',
                 module: 'card_machines',
                 recordId: machine.id,
@@ -48,12 +49,13 @@ export class CardMachineController {
     static async update(req: Request, res: Response, next: NextFunction) {
         try {
             const authReq = req as AuthenticatedRequest;
+            if (!authReq.user?.sub) return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } });
             const previous = await CardMachineService.getById(authReq.storeId!, req.params.id as string);
             const machine = await CardMachineService.update(authReq.storeId!, req.params.id as string, req.body);
 
             AuditService.log({
                 storeId: authReq.storeId!,
-                userId: authReq.user!.sub,
+                userId: authReq.user.sub,
                 action: 'CARD_MACHINE_UPDATED',
                 module: 'card_machines',
                 recordId: machine.id,
@@ -62,7 +64,7 @@ export class CardMachineController {
                 newData: machine,
             });
 
-            res.json({ success: true, data: machine });
+            res.json({ success: true, items: machine });
         } catch (error) {
             next(error);
         }
@@ -72,7 +74,7 @@ export class CardMachineController {
         try {
             const authReq = req as AuthenticatedRequest;
             const simulation = await CardMachineService.simulateFee(authReq.storeId!, req.body);
-            res.json({ success: true, data: simulation });
+            res.json({ success: true, items: simulation });
         } catch (error) {
             next(error);
         }
@@ -82,7 +84,7 @@ export class CardMachineController {
         try {
             const authReq = req as AuthenticatedRequest;
             const simulation = await CardMachineService.simulateVolume(authReq.storeId!, req.body);
-            res.json({ success: true, data: simulation });
+            res.json({ success: true, items: simulation });
         } catch (error) {
             next(error);
         }
@@ -92,7 +94,7 @@ export class CardMachineController {
         try {
             const authReq = req as AuthenticatedRequest;
             const insights = await CardMachineService.getInsights(authReq.storeId!);
-            res.json({ success: true, data: insights });
+            res.json({ success: true, items: insights });
         } catch (error) {
             next(error);
         }
@@ -103,17 +105,12 @@ export class CardMachineController {
             const authReq = req as AuthenticatedRequest;
             const { startDate, endDate } = req.query;
 
-            if (!startDate || !endDate) {
-                res.status(400).json({ success: false, error: 'startDate and endDate are required' });
-                return;
-            }
-
             const stats = await CardMachineService.getMachineStats(
                 authReq.storeId!,
                 startDate as string,
                 endDate as string
             );
-            res.json({ success: true, data: stats });
+            res.json({ success: true, items: stats });
         } catch (error) {
             next(error);
         }
@@ -124,18 +121,13 @@ export class CardMachineController {
             const authReq = req as AuthenticatedRequest;
             const { machineId, startDate, endDate, includeLegacy } = req.query;
 
-            if (!startDate || !endDate) {
-                res.status(400).json({ success: false, error: 'startDate and endDate are required' });
-                return;
-            }
-
             const conciliation = await CardMachineService.getConciliation(authReq.storeId!, {
                 machineId: machineId as string | undefined,
                 startDate: startDate as string,
                 endDate: endDate as string,
                 includeLegacy: includeLegacy === 'true'
             });
-            res.json({ success: true, data: conciliation });
+            res.json({ success: true, items: conciliation });
         } catch (error) {
             next(error);
         }

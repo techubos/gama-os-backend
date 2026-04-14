@@ -8,7 +8,7 @@ import { AuthenticatedRequest } from '../../types/index.js';
 import { prisma } from '../../config/database.js';
 
 export class PrintController {
-    static async printOS(req: Request, res: Response) {
+    static async printOS(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -37,6 +37,7 @@ export class PrintController {
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
             // Audit Log para Impressão de OS
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -57,7 +58,7 @@ export class PrintController {
         }
     }
 
-    static async printSale(req: Request, res: Response) {
+    static async printSale(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -86,6 +87,7 @@ export class PrintController {
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
             // Audit Log para Impressão de Venda
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -106,7 +108,7 @@ export class PrintController {
         }
     }
 
-    static async printTradeIn(req: Request, res: Response) {
+    static async printTradeIn(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -133,6 +135,7 @@ export class PrintController {
             const finalHtml = PrintService.getBaseTemplate(content, tradeIn.store, options);
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -152,7 +155,7 @@ export class PrintController {
         }
     }
 
-    static async printQuote(req: Request, res: Response) {
+    static async printQuote(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -179,6 +182,7 @@ export class PrintController {
             const finalHtml = PrintService.getBaseTemplate(content, quote.store, options);
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -199,7 +203,7 @@ export class PrintController {
         }
     }
 
-    static async printStockMovement(req: Request, res: Response) {
+    static async printStockMovement(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -221,6 +225,7 @@ export class PrintController {
             const finalHtml = PrintService.getBaseTemplate(content, movement.store, options);
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -241,7 +246,7 @@ export class PrintController {
         }
     }
 
-    static async printShoppingList(req: Request, res: Response) {
+    static async printShoppingList(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -262,6 +267,7 @@ export class PrintController {
             const finalHtml = PrintService.getBaseTemplate(content, data.store, options);
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -282,7 +288,7 @@ export class PrintController {
         }
     }
 
-    static async getConfigs(req: Request, res: Response) {
+    static async getConfigs(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const configs = await PrintConfigService.getAllConfigs(authReq.storeId);
@@ -293,12 +299,13 @@ export class PrintController {
         }
     }
 
-    static async updateConfig(req: Request, res: Response) {
+    static async updateConfig(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const data = req.body;
             const config = await PrintConfigService.upsertConfig(authReq.storeId, data);
 
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId: authReq.storeId,
                 userId: authReq.user.sub,
@@ -314,12 +321,13 @@ export class PrintController {
         }
     }
 
-    static async updateGlobalConfig(req: Request, res: Response) {
+    static async updateGlobalConfig(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const data = req.body;
             await PrintConfigService.updateGlobalInfo(authReq.storeId, data);
 
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId: authReq.storeId,
                 userId: authReq.user.sub,
@@ -335,7 +343,7 @@ export class PrintController {
         }
     }
 
-    static async previewHtml(req: Request, res: Response) {
+    static async previewHtml(req: Request, res: Response): Promise<void> {
         try {
             const { docType, data, config, options } = req.body;
             logger.info(`[PRINT] Gerando preview para ${docType}`, { options });
@@ -355,11 +363,11 @@ export class PrintController {
             res.json({ html: finalHtml });
         } catch (error: any) {
             logger.error('Erro ao gerar HTML de preview:', error);
-            res.status(500).json({ error: error.message });
+            res.status(500).json({ error: 'Erro interno do servidor' });
         }
     }
 
-    static async printClosing(req: Request, res: Response) {
+    static async printClosing(req: Request, res: Response): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
             const storeId = authReq.storeId;
@@ -387,6 +395,7 @@ export class PrintController {
             const pdfBuffer = await PrintService.generatePDF(finalHtml, options);
 
             // Audit Log
+            if (!authReq.user?.sub) { res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }); return; }
             await AuditService.log({
                 storeId,
                 userId: authReq.user.sub,
@@ -430,7 +439,7 @@ export class PrintController {
                     const os = await prisma.serviceOrder.findFirst({
                         where: { storeId },
                         orderBy: { createdAt: 'desc' },
-                        include: { client: true, store: true, items: true, payments: true }
+                        include: { client: true, store: true }
                     });
                     if (os) sampleData = await PrintService.getOSPrintData(storeId, os.id);
                     break;
@@ -440,7 +449,7 @@ export class PrintController {
                     const sale = await prisma.sale.findFirst({
                         where: { storeId },
                         orderBy: { createdAt: 'desc' },
-                        include: { client: true, store: true, items: true, payments: true }
+                        include: { client: true, store: true }
                     });
                     if (sale) sampleData = await PrintService.getSalePrintData(storeId, sale.id);
                     break;
@@ -458,7 +467,7 @@ export class PrintController {
                     const movement = await prisma.stockMovement.findFirst({
                         where: { storeId },
                         orderBy: { createdAt: 'desc' },
-                        include: { store: true, items: true }
+                        include: { store: true }
                     });
                     if (movement) sampleData = await PrintService.getMovementPrintData(storeId, movement.id);
                     break;
@@ -483,7 +492,7 @@ export class PrintController {
             res.json(sampleData);
         } catch (error: any) {
             logger.error('Erro ao buscar dados de sample:', error);
-            res.status(500).json({ error: error.message });
+            res.status(500).json({ error: 'Erro interno do servidor' });
         }
     }
 }

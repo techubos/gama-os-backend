@@ -12,29 +12,43 @@ export class HealthEngine {
         // Últimos 30 dias para base de comparação
         const now = new Date();
         const start30 = new Date(new Date().setDate(now.getDate() - 30)).toISOString();
+        // Período anterior: 60 a 30 dias atrás
+        const start60 = new Date(new Date().setDate(now.getDate() - 60)).toISOString();
 
-        const [sales, finances, os, inventory] = await Promise.all([
+        const [sales, finances, os, inventory, salesPrev, financesPrev, osPrev] = await Promise.all([
             SalesEngine.getSalesOverview(storeId, start30),
             FinancesEngine.getFinancesOverview(storeId, start30),
             OSEngine.getOSStats(storeId, start30),
-            InventoryEngine.getInventoryOverview(storeId)
+            InventoryEngine.getInventoryOverview(storeId),
+            SalesEngine.getSalesOverview(storeId, start60),
+            FinancesEngine.getFinancesOverview(storeId, start60),
+            OSEngine.getOSStats(storeId, start60)
         ]);
 
-        // Cálculo de Score (Lógica simplificada conforme regra de negócio)
+        // Cálculo de Score atual
         const scores = {
             finance: Math.min(100, Math.max(0, (finances.netBalance / (finances.totalIn || 1)) * 100)),
             ops: os.completionRate,
             commercial: Math.min(100, Math.max(0, (sales.growth + 50))),
             inventory: Math.min(100, Math.max(0, inventory.estimatedMargin)),
-            quality: os.completionRate // Fallback para eficiência OS como indicador de qualidade
+            quality: os.completionRate
         };
-
         const globalScore = Math.round(Object.values(scores).reduce((a, b) => a + b, 0) / 5);
+
+        // Cálculo de Score do período anterior (60-30 dias atrás)
+        const prevScores = {
+            finance: Math.min(100, Math.max(0, (financesPrev.netBalance / (financesPrev.totalIn || 1)) * 100)),
+            ops: osPrev.completionRate,
+            commercial: Math.min(100, Math.max(0, (salesPrev.growth + 50))),
+            inventory: Math.min(100, Math.max(0, inventory.estimatedMargin)),
+            quality: osPrev.completionRate
+        };
+        const prevScore = Math.round(Object.values(prevScores).reduce((a, b) => a + b, 0) / 5);
 
         return {
             global: {
                 score: globalScore,
-                prevScore: globalScore,
+                prevScore,
                 status: globalScore > 80 ? 'EXCELENTE' : (globalScore > 50 ? 'BOM' : 'ATENÇÃO'),
                 description: `Sua empresa opera com ${globalScore}% de eficiência global nos últimos 30 dias.`,
                 latency: 0,
@@ -47,7 +61,7 @@ export class HealthEngine {
                 inventory: { score: scores.inventory, stagnantValue: 0, stockoutCount: inventory.outOfStockCount },
                 quality: { score: scores.quality, qualityRate: scores.quality, activeWarranties: 0 }
             },
-            alerts: [], // Alerts Section já consome getInsights ou getAlerts separadamente
+            alerts: [],
             projections: {
                 expectedRevenue: sales.totalRevenue * (1 + (sales.growth / 100 || 0.1)),
                 expectedGrowth: sales.growth

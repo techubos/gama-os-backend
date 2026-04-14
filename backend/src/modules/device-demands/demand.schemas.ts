@@ -8,8 +8,8 @@ export const createDemandSchema = z.object({
     model: z.string().min(1),
     color: z.string().optional().nullable(),
     storage: z.string().optional().nullable(),
-    desiredPrice: z.number().int().min(0).optional(),
-    maxPrice: z.number().int().min(0).optional(),
+    desiredPrice: z.number().int().min(0).max(99999999999).optional(),
+    maxPrice: z.number().int().min(0).max(99999999999).optional(),
     notes: z.string().optional().nullable(),
 });
 

@@ -1,6 +1,8 @@
 import { prisma } from '../../../config/database.js';
 import { AppError } from '../../../utils/errors.js';
 import { Prisma } from '@prisma/client';
+import crypto from 'crypto';
+import { env } from '../../../config/env.js';
 import { ProductLoader } from '../utils/product-loader.js';
 import { PricingEngine } from '../engines/pricing.engine.js';
 import { ScenariosEngine } from '../engines/scenarios.engine.js';
@@ -8,6 +10,17 @@ import { ValidationEngine } from '../engines/validation.engine.js';
 import { ConversionEngine } from '../engines/conversion.engine.js';
 import { MetricsEngine } from '../engines/metrics.engine.js';
 import { QuoteCreateInput, QuoteUpdateInput } from '../types/quotes.types.js';
+
+/**
+ * Creates a cryptographically signed portal token for quote sharing.
+ * Use this when generating portal links to send to clients.
+ */
+export function createSignedPortalToken(storeId: string, quoteId: string, expiresInHours = 72): string {
+    const exp = Math.floor(Date.now() / 1000) + expiresInHours * 3600;
+    const payload = JSON.stringify({ storeId, quoteId, exp });
+    const sig = crypto.createHmac('sha256', env.JWT_SECRET).update(payload).digest('hex');
+    return Buffer.from(JSON.stringify({ storeId, quoteId, exp, sig })).toString('base64');
+}
 
 export class QuotesService {
     /**
@@ -32,7 +45,7 @@ export class QuotesService {
             prisma.quote.findMany({
                 where: { ...where, storeId },
                 skip,
-                take: Number(limit),
+                take: Math.min(Number(limit) || 10, 100), // SECURITY: cap at 100 to prevent DoS
                 orderBy: { createdAt: 'desc' },
                 include: {
                     client: { select: { name: true, phone: true } },
@@ -85,6 +98,16 @@ export class QuotesService {
      * CRIAR ORÇAMENTO
      */
     static async create(storeId: string, sellerId: string, data: QuoteCreateInput) {
+        // SECURITY: Validate input limits to prevent DoS via unbounded arrays
+        if (data.scenarios.length > 10) {
+            throw new Error('Máximo de 10 cenários por orçamento');
+        }
+        for (const scenario of data.scenarios) {
+            if (scenario.items.length > 100) {
+                throw new Error('Máximo de 100 itens por cenário');
+            }
+        }
+
         // 1. Calcular tudo no backend antes de salvar
         const productIds = data.scenarios.flatMap((s: any) => s.items.map((i: any) => i.productId)).filter(id => !!id) as string[];
         const productMap = await ProductLoader.loadAsMap(storeId, productIds);
@@ -131,19 +154,30 @@ export class QuotesService {
      * ATUALIZAR ORÇAMENTO (Não destrutivo + Bloqueio)
      */
     static async update(storeId: string, id: string, data: QuoteUpdateInput) {
-        // 1. Buscar atual e validar bloqueio
+        // SECURITY: Validate input limits to prevent DoS via unbounded arrays
+        if (data.scenarios.length > 10) {
+            throw new Error('Máximo de 10 cenários por orçamento');
+        }
+        for (const scenario of data.scenarios) {
+            if (scenario.items.length > 100) {
+                throw new Error('Máximo de 100 itens por cenário');
+            }
+        }
+
+        // 1. Buscar atual e validar bloqueio (captura version para locking)
         const currentQuote = await this.getById(storeId, id);
         ValidationEngine.checkConversionLock(currentQuote.status);
+        const currentVersion = (currentQuote as any).version ?? 0;
 
         // 2. Recalcular
         const productIds = data.scenarios.flatMap((s: any) => s.items.map((i: any) => i.productId)).filter(id => !!id) as string[];
         const productMap = await ProductLoader.loadAsMap(storeId, productIds);
         const calculatedScenarios = PricingEngine.calculateAll(data.scenarios, productMap);
 
-        // 3. Persistir
+        // 3. Persistir com optimistic locking
         return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const quote = await tx.quote.update({
-                where: { id, storeId },
+                where: { id, storeId, version: currentVersion }, // Optimistic lock: only succeeds if version matches
                 data: {
                     clientId: data.clientId,
                     deviceBrand: data.deviceBrand,
@@ -157,6 +191,7 @@ export class QuotesService {
                         : data.validityDays
                             ? new Date(Date.now() + data.validityDays * 24 * 60 * 60 * 1000)
                             : null,
+                    version: { increment: 1 }, // Always increment on successful update
                 }
             });
 
@@ -246,9 +281,9 @@ export class QuotesService {
             throw new AppError('Token inválido ou expirado.', 401);
         }
 
-        // 2. Fetch quote with storeId context
+        // 2. Fetch quote with storeId context (IDOR FIX: verify storeId matches token)
         const quote = await prisma.quote.findFirst({
-            where: { id },
+            where: { id, storeId: portalTokenData.storeId },
             include: {
                 client: { select: { name: true, phone: true } },
                 scenarios: {
@@ -303,34 +338,32 @@ export class QuotesService {
 
     /**
      * Validates portal token for public quote access.
+     * CRITICAL: Verifies HMAC-SHA256 signature to prevent token forgery.
      * Returns token data if valid, null if invalid.
-     * CRITICAL: This prevents IDOR by ensuring the token matches the quote.
      */
     static async validatePortalToken(token: string, quoteId: string): Promise<{ valid: boolean; storeId?: string } | null> {
         try {
-            // Decode token (implementation depends on your token structure)
-            // Example: token format could be base64-encoded JSON or signed JWT
-            let decoded: { storeId?: string; quoteId?: string; exp?: number };
+            let decoded: { storeId?: string; quoteId?: string; exp?: number; sig?: string };
             try {
                 decoded = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
             } catch {
-                // Not a valid base64 JSON - could be a different token format
-                // Check if it's a portal-specific token format
-                const tokenRecord = await prisma.portalToken.findFirst({
-                    where: { token, quoteAccess: { has: quoteId } },
-                    select: { storeId: true, expiresAt: true }
-                });
-                if (!tokenRecord) return null;
-                if (tokenRecord.expiresAt && new Date() > tokenRecord.expiresAt) return null;
-                return { valid: true, storeId: tokenRecord.storeId };
+                // Token não é base64 JSON válido
+                return null;
             }
 
             // Validate decoded token structure
-            if (!decoded.storeId || decoded.exp) {
-                // Check expiration if present
-                if (decoded.exp && Date.now() > decoded.exp * 1000) {
-                    return null;
-                }
+            if (!decoded.storeId || !decoded.sig) return null;
+
+            // CRITICAL: Verify HMAC signature to prevent token forgery
+            const payload = JSON.stringify({ storeId: decoded.storeId, quoteId: decoded.quoteId, exp: decoded.exp });
+            const expectedSig = crypto.createHmac('sha256', env.JWT_SECRET).update(payload).digest('hex');
+            if (!crypto.timingSafeEqual(Buffer.from(decoded.sig), Buffer.from(expectedSig))) {
+                return null; // Signature mismatch — token forged
+            }
+
+            // Check expiration if present
+            if (decoded.exp && Date.now() > decoded.exp * 1000) {
+                return null;
             }
 
             // Verify token is for this specific quote
@@ -344,8 +377,14 @@ export class QuotesService {
         }
     }
 
-    static async approvePublicQuote(id: string, scenarioId: string) {
-        return await prisma.$transaction(async (tx) => {
+    static async approvePublicQuote(id: string, scenarioId: string, token: string) {
+        // CRITICAL: Validate token to prevent unauthorized approval of any quote
+        const tokenValidation = await QuotesService.validatePortalToken(token, id);
+        if (!tokenValidation) {
+            throw new AppError('Token inválido ou expirado. Acesse o link enviado por email.', 401);
+        }
+
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const rawResults = await tx.$queryRaw<any[]>`
                 SELECT "storeId", "status", "validUntil" FROM "Quote"
                 WHERE id = ${id} LIMIT 1
@@ -354,6 +393,11 @@ export class QuotesService {
 
             if (rawResults.length === 0) throw new AppError('Orçamento não encontrado.', 404);
             const { storeId, status, validUntil } = rawResults[0];
+
+            // Verify token storeId matches quote storeId
+            if (tokenValidation.storeId && tokenValidation.storeId !== storeId) {
+                throw new AppError('Token não é válido para este orçamento.', 403);
+            }
 
             // Idempotency & Status Control
             if (status === 'APPROVED') return { success: true, alreadyDone: true };
@@ -373,8 +417,14 @@ export class QuotesService {
         });
     }
 
-    static async rejectPublicQuote(id: string, reason: string) {
-        return await prisma.$transaction(async (tx) => {
+    static async rejectPublicQuote(id: string, reason: string, token: string) {
+        // CRITICAL: Validate token to prevent unauthorized rejection of any quote
+        const tokenValidation = await QuotesService.validatePortalToken(token, id);
+        if (!tokenValidation) {
+            throw new AppError('Token inválido ou expirado. Acesse o link enviado por email.', 401);
+        }
+
+        return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const rawResults = await tx.$queryRaw<any[]>`
                 SELECT "storeId", "status" FROM "Quote"
                 WHERE id = ${id} LIMIT 1
@@ -383,6 +433,11 @@ export class QuotesService {
 
             if (rawResults.length === 0) throw new AppError('Orçamento não encontrado.', 404);
             const { storeId, status } = rawResults[0];
+
+            // Verify token storeId matches quote storeId
+            if (tokenValidation.storeId && tokenValidation.storeId !== storeId) {
+                throw new AppError('Token não é válido para este orçamento.', 403);
+            }
 
             // Idempotency & Status Control
             if (status === 'REJECTED') return { success: true, alreadyDone: true };
@@ -418,7 +473,8 @@ export class QuotesService {
                 status: 'SENT',
                 validUntil: { lt: now }
             },
-            select: { id: true }
+            select: { id: true },
+            take: 1000, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         if (expiredQuotes.length === 0) {
@@ -465,7 +521,8 @@ export class QuotesService {
                     take: 1
                 }
             },
-            orderBy: { updatedAt: 'desc' }
+            orderBy: { updatedAt: 'desc' },
+            take: 1000, // SECURITY: hard limit to prevent unbounded query DoS
         });
 
         const totalValue = quotes.reduce((sum: number, q: typeof quotes[number]) => {
@@ -549,8 +606,9 @@ export class QuotesService {
             
             if (productIds.length > 0) {
                 const products = await prisma.product.findMany({
-                    where: { id: { in: productIds } },
-                    select: { id: true, name: true, quantity: true }
+                    where: { id: { in: productIds }, storeId },
+                    select: { id: true, name: true, quantity: true },
+                    take: 200, // SECURITY: hard limit based on reasonable items per quote
                 });
 
                 const outOfStock = products.filter((p: typeof products[number]) => (p.quantity || 0) <= 0);
@@ -592,8 +650,9 @@ export class QuotesService {
      * Verifica se houve drift de preço >= 10%
      */
     static async checkPriceDrift(storeId: string, quoteId: string, scenarioId: string) {
+        // SECURITY: Verify scenario belongs to this store via quote join
         const scenario = await prisma.quoteScenario.findFirst({
-            where: { id: scenarioId, quoteId },
+            where: { id: scenarioId, quoteId, quote: { storeId } }, // SECURITY: storeId via quote join
             include: { items: true }
         });
 

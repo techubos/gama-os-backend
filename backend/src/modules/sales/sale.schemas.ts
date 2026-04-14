@@ -2,8 +2,8 @@ import { z } from 'zod';
 
 const saleItemSchema = z.object({
     productId: z.string().min(1),
-    quantity: z.number().int().min(1),
-    unitPrice: z.number().int().min(0), // em centavos
+    quantity: z.number().int().min(1).max(9999), // protection-in-depth
+    unitPrice: z.number().int().min(0).max(99999999999), // em centavos — protection-in-depth
     discount: z.number().min(0).max(100).default(0), // em PORCENTAGEM
     isOnDemand: z.boolean().default(false),
     name: z.string().optional(),
@@ -11,9 +11,19 @@ const saleItemSchema = z.object({
 });
 
 const salePaymentSchema = z.object({
-    method: z.enum(['CASH', 'PIX', 'CREDIT_CARD', 'DEBIT_CARD', 'BANK_TRANSFER', 'VOUCHER', 'INTERNAL_CREDIT', 'INSTALLMENT', 'OTHER']),
-    amount: z.number().int().min(0), // em centavos (pode ser 0 em prévias)
-    installments: z.number().int().min(1).default(1),
+    method: z.enum([
+        'CASH',
+        'PIX',
+        'CREDIT_CARD',
+        'DEBIT_CARD',
+        'BANK_TRANSFER',
+        'VOUCHER',
+        'INTERNAL_CREDIT',
+        'INSTALLMENT',
+        'OTHER',
+    ]),
+    amount: z.number().int().min(0).max(99999999999), // em centavos — protection-in-depth
+    installments: z.number().int().min(1).max(48).default(1), // máx 48x = 4 anos
     machineId: z.string().optional(), // Obrigatório se for cartão
     passFee: z.boolean().default(false), // Se true, o cliente paga a taxa (valor aumenta)
 });
@@ -22,13 +32,13 @@ const tradeInSchema = z.object({
     deviceBrand: z.string(),
     deviceModel: z.string(),
     deviceImei: z.string().optional(),
-    value: z.number().int().min(1), // Valor de crédito dado ao cliente (em centavos)
+    value: z.number().int().min(1).max(99999999999), // Valor de crédito dado ao cliente (em centavos)
 });
 
 export const createSaleSchema = z.object({
     clientId: z.string().cuid().optional().nullable(),
     sellerId: z.string().cuid(),
-    items: z.array(saleItemSchema).default([]),
+    items: z.array(saleItemSchema).max(100, 'Máximo de 100 itens por venda').default([]),
     payments: z.array(salePaymentSchema).min(1, 'A venda deve ter pelo menos uma forma de pagamento'),
     discount: z.number().min(0).max(100).default(0), // Desconto global da venda em porcentagem
     tradeIn: tradeInSchema.optional().nullable(),
@@ -93,7 +103,7 @@ export const exportSalesSchema = z.object({
 });
 
 export const calculateSaleSchema = z.object({
-    items: z.array(saleItemSchema).default([]),
+    items: z.array(saleItemSchema).max(100, 'Máximo de 100 itens por venda').default([]),
     payments: z.array(salePaymentSchema).default([]),
     discount: z.number().min(0).max(100).default(0), // em PORCENTAGEM
     discountValue: z.number().int().min(0).optional(), // em CENTAVOS
@@ -105,3 +115,4 @@ export const calculateSaleSchema = z.object({
 export type CreateSaleInput = z.infer<typeof createSaleSchema>;
 export type ListSalesInput = z.infer<typeof listSalesSchema>;
 export type CalculateSaleInput = z.infer<typeof calculateSaleSchema>;
+export type ExportSalesInput = z.infer<typeof exportSalesSchema>;

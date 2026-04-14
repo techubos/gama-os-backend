@@ -5,19 +5,19 @@ export const deviceStatusSchema = z.enum(['AVAILABLE', 'RESERVED', 'SOLD', 'TRAD
 
 export const createDeviceSchema = z.object({
     productId: z.string().cuid().optional().nullable(),
-    brand: z.string().min(1),
-    model: z.string().min(1),
-    color: z.string().optional().nullable(),
-    storage: z.string().optional().nullable(),
-    imei: z.string().optional().nullable(),
-    serialNumber: z.string().optional().nullable(),
-    photos: z.array(z.string()).optional(),
+    brand: z.string().min(1).max(100),
+    model: z.string().min(1).max(100),
+    color: z.string().max(50).optional().nullable(),
+    storage: z.string().max(20).optional().nullable(),
+    imei: z.string().max(20).optional().nullable(),
+    serialNumber: z.string().max(50).optional().nullable(),
+    photos: z.array(z.string()).max(20).optional(),
     condition: deviceConditionSchema.optional().default('GOOD'),
     status: deviceStatusSchema.optional().default('AVAILABLE'),
-    costPrice: z.number().int().min(0).default(0),
-    salePrice: z.number().int().min(0).default(0),
+    costPrice: z.number().int().min(0).max(99999999999).default(0),
+    salePrice: z.number().int().min(0).max(99999999999).default(0),
     supplierId: z.string().optional().nullable(),
-    notes: z.string().optional().nullable()
+    notes: z.string().max(1000).optional().nullable()
 });
 
 export const updateDeviceSchema = createDeviceSchema.partial();

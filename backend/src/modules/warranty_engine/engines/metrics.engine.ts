@@ -3,7 +3,7 @@ import { prisma } from '../../../config/database.js';
 export class MetricsEngine {
     static async getDashboardMetrics(storeId: string) {
         const today = new Date();
-        const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+        const startOfMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
 
         const [
             activeCount,

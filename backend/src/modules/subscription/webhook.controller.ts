@@ -272,37 +272,35 @@ export class WebhookController {
       subscriptionId: subscription.id,
     });
 
-    // Buscar subscription pelo Asaas ID
-    const dbSubscription = await prisma.subscription.findFirst({
-      where: { asaasSubscriptionId: subscription.id },
-    });
-
-    if (!dbSubscription) {
-      logger.error('[Webhook] Subscription não encontrada', {
-        asaasSubscriptionId: subscription.id,
+    // SECURITY: Entire operation in transaction to prevent race between check and update
+    await prisma.$transaction(async (tx: typeof prisma) => {
+      // Buscar subscription pelo Asaas ID - Asaas subscription ID is globally unique
+      const dbSubscription = await tx.subscription.findFirst({
+        where: { asaasSubscriptionId: subscription.id },
       });
-      throw new Error('Subscription não encontrada');
-    }
 
-    // MID-6: Idempotency check - skip if already cancelled
-    if (dbSubscription.status === 'CANCELLED') {
-      logger.warn('[Webhook] Subscription já está cancelada, pulando', {
-        subscriptionId: dbSubscription.id,
+      if (!dbSubscription) {
+        logger.error('[Webhook] Subscription não encontrada', {
+          asaasSubscriptionId: subscription.id,
+        });
+        throw new Error('Subscription não encontrada');
+      }
+
+      // MID-6: Idempotency check - skip if already cancelled
+      if (dbSubscription.status === 'CANCELLED') {
+        logger.warn('[Webhook] Subscription já está cancelada, pulando', {
+          subscriptionId: dbSubscription.id,
+        });
+        return;
+      }
+
+      await tx.subscription.update({
+        where: { id: dbSubscription.id },
+        data: {
+          status: 'CANCELLED',
+          cancelledAt: new Date(),
+        },
       });
-      return;
-    }
-
-    // Marcar como cancelada
-    await prisma.subscription.update({
-      where: { id: dbSubscription.id },
-      data: {
-        status: 'CANCELLED',
-        cancelledAt: new Date(),
-      },
-    });
-
-    logger.info('[Webhook] Assinatura cancelada com sucesso', {
-      subscriptionId: dbSubscription.id,
     });
   }
 }

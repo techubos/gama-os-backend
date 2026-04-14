@@ -26,7 +26,7 @@ export const createQuoteSchema = z.object({
         deviceImei: z.string().optional().nullable(),
         issue: z.string().optional().nullable(),
         diagnosis: z.string().optional().nullable(),
-        validUntil: z.string().datetime().optional().nullable(),
+        validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z?$/, 'Deve ser ISO datetime').optional().nullable(),
         validityDays: z.number().int().positive().optional(),
         notes: z.string().optional().nullable(),
         scenarios: z.array(quoteScenarioSchema).min(1, 'O orçamento deve ter ao menos 1 cenário')
@@ -41,7 +41,7 @@ export const updateQuoteSchema = z.object({
         deviceImei: z.string().optional().nullable(),
         issue: z.string().optional().nullable(),
         diagnosis: z.string().optional().nullable(),
-        validUntil: z.string().datetime().optional().nullable(),
+        validUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z?$/, 'Deve ser ISO datetime').optional().nullable(),
         validityDays: z.number().int().positive().optional(),
         notes: z.string().optional().nullable(),
         scenarios: z.array(quoteScenarioSchema).min(1, 'O orçamento deve ter ao menos 1 cenário')
@@ -71,4 +71,29 @@ export const listQuotesSchema = z.object({
         startDate: z.string().optional(),
         endDate: z.string().optional()
     })
+});
+
+export const previewQuoteSchema = z.object({
+    body: z.object({
+        clientId: z.string().optional().nullable(),
+        deviceBrand: z.string().optional().nullable(),
+        deviceModel: z.string().optional().nullable(),
+        deviceImei: z.string().optional().nullable(),
+        issue: z.string().optional().nullable(),
+        diagnosis: z.string().optional().nullable(),
+        notes: z.string().optional().nullable(),
+        scenarios: z.array(quoteScenarioSchema).min(1, 'O orçamento deve ter ao menos 1 cenário')
+    })
+});
+
+export const validateConversionSchema = z.object({
+    body: z.object({
+        quoteId: z.string().min(1, 'quoteId é obrigatório'),
+        scenarioId: z.string().optional().nullable(),
+    })
+});
+
+export const dashboardStatsQuerySchema = z.object({
+    startDate: z.string().optional(),
+    endDate: z.string().optional(),
 });

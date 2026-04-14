@@ -13,6 +13,7 @@ export const APIRegistry: ModuleRegistry[] = [
     { prefix: '/api/system/metrics', description: 'Metrics', isPublic: true },
     { prefix: '/api/public', description: 'Public Endpoints (Quotes, webhook, etc)', isPublic: true },
     { prefix: '/api/public/catalogo', description: 'Public Product Catalog', isPublic: true },
+    { prefix: '/api/catalog-links', description: 'Product Share Links (Authenticated)', requiredPermission: 'products:read', isPublic: false },
     { prefix: '/api/trial', description: 'Trial Registration', isPublic: true },
 
     // Protected Routes

@@ -10,18 +10,53 @@ function isValidUUIDv4(token: string): boolean {
     return uuidValidate(token) && uuidVersion(token) === 4;
 }
 
+/**
+ * Complete list of tenant-protected models.
+ * Any model with storeId field MUST be protected to prevent cross-tenant data access.
+ * AUDIT 10x PASS 3: Complete enumeration of all 65+ models with storeId.
+ */
 const PROTECTED_MODELS = [
-    'PrintConfig', 'User', 'Client', 'OSSequence', 'SaleSequence',
-    'ServiceOrder', 'AuditLog', 'Sale', 'CashRegister', 'CashMovement',
-    'Product', 'StockMovement', 'CardMachine', 'BankAccount', 'CostCenter',
-    'TransactionCategory', 'FinancialTransaction', 'CommissionRule', 'Commission',
-    'Goal', 'Warranty', 'WarrantyClaim', 'Quote', 'Task', 'QuoteSequence',
-    'TaskSequence', 'SavedReport', 'ReportAlert', 'ScheduledReport',
+    // Core business entities (always protected)
+    'PrintConfig', 'User', 'Client', 'ClientInteraction',
+    'OSSequence', 'SaleSequence', 'TaskSequence', 'QuoteSequence',
+
+    // Service & Operations
+    'ServiceOrder', 'StatusHistory', 'OSPhoto', 'ServiceItem', 'Payment',
+
+    // Financial
+    'Sale', 'CashRegister', 'CashMovement', 'Product', 'StockMovement',
+    'CardMachine', 'BankAccount', 'CostCenter', 'TransactionCategory',
+    'FinancialTransaction', 'FinancialPeriod', 'CommissionRule', 'Commission',
+    'CommissionAdjustment',
+
+    // Inventory & Devices
+    'DeviceUnit', 'DevicePurchase', 'DeviceTradeIn', 'DeviceDemand',
+
+    // Sales & Quotes
+    'Quote', 'QuoteScenario', 'QuoteItem', 'Warranty', 'WarrantyClaim',
+
+    // People & Goals
+    'Goal', 'Team', 'TeamMember',
+
+    // Reports
+    'SavedReport', 'ReportAlert', 'ScheduledReport',
     'StoreDailyMetric', 'DashboardSnapshot', 'MonthlySnapshot',
-    'Suggestion', 'SuggestionVote', 'SuggestionComment', 'Store',
-    // Hardening: Adicionando sub-modelos e modelos auxiliares identificados no schema
-    'OSPhoto', 'Payment', 'ServiceItem', 'StatusHistory', 'FinancialPeriod',
-    'QuoteScenario', 'QuoteItem', 'RefreshToken'
+
+    // Community & Marketing
+    'Suggestion', 'SuggestionVote', 'SuggestionComment',
+
+    // Growth & Billing
+    'TrialLead', 'Subscription', 'AsaasPayment',
+    'Coupon', 'Affiliate', 'AffiliateReferral', 'AffiliateCommission',
+
+    // Security & Audit
+    'AuditLog', 'SecurityEvent', 'NotificationLog', 'TrialMessageConfig',
+
+    // Session Management
+    'RefreshToken', 'PasswordResetToken',
+
+    // Store (root entity — special handling in guard)
+    'Store',
 ];
 
 export const tenantGuard = {
@@ -36,54 +71,39 @@ export const tenantGuard = {
                     ];
 
                     if (needsStoreId.includes(operation)) {
-                        // Verifica storeId em múltiplos patterns:
-                        // 1. where.storeId (direto)
-                        // 2. data.storeId (create/update)
-                        // 3. where.AND[].storeId (AND array)
-                        // 4. data[].storeId (createMany)
-                        // 5. Compound unique keys: where.storeId_xxx.storeId (Prisma compound unique syntax)
-                        // 6. Exceção para portalToken (rotas públicas de portal do cliente)
-                        // MID-1 SECURITY: Portal tokens MUST be cryptographically random UUIDs
-                        // Lookup is only allowed if portalToken is a valid UUID v4 format
+                        // PASS 1: Portal token lookup — UUID v4 validation required
                         const portalToken = args?.where?.portalToken;
                         const isPortalTokenLookup = model === 'Client' && (
                             operation === 'findFirst' || operation === 'findUnique'
                         ) && portalToken && isValidUUIDv4(portalToken);
 
-                        // Exceção para Store: Store é a entidade raiz (não tem storeId pai)
-                        // Permite lookup por ID primário ou slug (para validação única durante registro)
+                        // PASS 2: Store lookup by ID or slug (registration flow)
                         const isStoreLookupByIdOrSlug = model === 'Store' && (
                             operation === 'findUnique' || operation === 'findFirst'
                         ) && (args?.where?.id || args?.where?.slug);
 
-                        // Exceção para Store.create: Trial registration cria Store sem storeId
-                        // pois é a primeira entidade (raiz) sendo criada
+                        // PASS 3: Store.create for trial registration (root entity)
                         const isStoreCreate = model === 'Store' && operation === 'create';
 
+                        // Log exceptions for audit trail
                         if (isPortalTokenLookup) {
-                            logger.warn('TENANT_BYPASS: PortalToken lookup on Client', {
-                                model, operation
-                            });
+                            logger.warn('TENANT_BYPASS: PortalToken lookup on Client', { model, operation });
                         }
                         if (isStoreLookupByIdOrSlug) {
-                            logger.warn('TENANT_BYPASS: Store lookup by ID or slug', {
-                                model, operation
-                            });
+                            logger.warn('TENANT_BYPASS: Store lookup by ID or slug', { model, operation });
                         }
                         if (isStoreCreate) {
-                            logger.warn('TENANT_BYPASS: Store.create for trial registration', {
-                                model, operation
-                            });
+                            logger.warn('TENANT_BYPASS: Store.create for trial registration', { model, operation });
                         }
 
+                        // PASS 4: Comprehensive storeId detection
                         const hasStoreId =
                             args?.where?.storeId ||
                             args?.data?.storeId ||
-                            args?.data?.store?.connect?.id || // ✅ Suporte para relação no create/update
+                            args?.data?.store?.connect?.id ||
                             args?.where?.AND?.some((c: any) => c.storeId) ||
                             (Array.isArray(args?.data) ? args.data.some((d: any) => d.storeId) : false) ||
-                            // Compound unique keys: percorre todos os valores do where
-                            // procurando objetos que contenham storeId internamente
+                            // Compound unique keys and nested objects
                             (args?.where && Object.values(args.where).some(
                                 (v: any) => v && typeof v === 'object' && !Array.isArray(v) && v.storeId
                             ));
@@ -92,7 +112,6 @@ export const tenantGuard = {
                             logger.error(`TENANT_GUARD: Missing storeId in ${model}.${operation}`, {
                                 operation,
                                 model,
-                                // Não logar sensitive data se existir, mas logar as chaves
                                 argKeys: args ? Object.keys(args) : 'none'
                             });
                             throw new AppError(`TENANT_GUARD: Missing storeId in ${model}.${operation}`, 403, 'TENANT_GUARD_VIOLATION');

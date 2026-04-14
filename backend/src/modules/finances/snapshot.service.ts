@@ -20,19 +20,20 @@ export interface SnapshotData {
 export class SnapshotService {
     /**
      * Captura o estado atual das métricas e salva como um snapshot imutável.
+     * SECURITY: Reads happen BEFORE transaction to avoid holding locks during long operations.
+     * The upsert is atomic but concurrent reads may produce stale data — acceptable for snapshots.
      */
     static async capture(storeId: string, month: number, year: number) {
-        // 1. Preparar intervalo temporal
-        const startDate = new Date(year, month - 1, 1);
-        const endDate = new Date(year, month, 0, 23, 59, 59, 999);
+        // 1. Preparar intervalo temporal — 100% UTC para evitar drift de timezone
+        const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
+        const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
         const monthStr = `${year}-${String(month).padStart(2, '0')}`;
 
-        // 2. Coletar Métricas de Finanças e Performance
+        // 2. Coletar Métricas de Finanças e Performance (reads — sem locks)
         const financeDump = await FinanceReportService.getRawConsolidatedData(storeId, startDate, endDate);
         const perfData = await GoalService.getRawPerformanceData(storeId, { startDate, endDate });
-        
+
         // 3. Coletar Rankings e Metas (GoalService)
-        // Usar motores CORE (puros) para evitar circularidade em meses fechados
         const rawRanking = await GoalService.coreGetRanking(storeId, monthStr);
         const individualRanking = rawRanking.map((r: any, idx: number) => ({
             userId: r.id,
@@ -43,7 +44,7 @@ export class SnapshotService {
 
         const rawTeamRanking = await GoalService.coreGetTeamRanking(storeId, monthStr) as any[];
         const teamRanking = rawTeamRanking.map((r: any, idx: number) => ({
-            teamId: r.id, // O coreGetTeamRanking retorna 'id' para o time
+            teamId: r.id,
             name: r.name,
             revenue: r.revenue,
             progress: r.progress,
@@ -51,7 +52,6 @@ export class SnapshotService {
         }));
 
         const goals = await GoalService.coreListWithProgress(storeId);
-        // Filtrar apenas metas que terminam neste mês
         const goalsSummary = goals
             .filter((g: any) => {
                 const gEnd = new Date(g.endDate);
@@ -69,9 +69,9 @@ export class SnapshotService {
 
         // 4. Montar Payload Final
         const snapshotData: SnapshotData = {
-            revenue: financeDump.grossRevenue, // Faturamento bruto para o indicador principal
-            profit: financeDump.netProfit,      // Lucro líquido para o indicador principal
-            finance: financeDump as any,       // Dump completo para DRE e Dashboards financeiros
+            revenue: financeDump.grossRevenue,
+            profit: financeDump.netProfit,
+            finance: financeDump as any,
             goalsSummary,
             individualRanking,
             teamRanking,
@@ -79,7 +79,7 @@ export class SnapshotService {
             sourcePeriod: { month, year }
         };
 
-        // 5. Persistir no Banco (Upsert para garantir unicidade)
+        // 5. Persistir no Banco (Upsert atômico)
         return await prisma.monthlySnapshot.upsert({
             where: {
                 storeId_month_year: { storeId, month, year }
