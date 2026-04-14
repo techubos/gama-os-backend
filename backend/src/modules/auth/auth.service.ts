@@ -13,6 +13,7 @@ import {
 } from '../../utils/errors.js';
 import { ROLE_PERMISSIONS } from '../../config/permissions.js';
 import { JWTPayload } from '../../types/index.js';
+import { TrialStatus } from '../../types/trial.js';
 import { RegisterInput, LoginInput } from './auth.schemas.js';
 import { SecurityAuditService } from '../../services/security-audit.service.js';
 
@@ -231,6 +232,45 @@ export class AuthService {
                 userAgent: input.userAgent,
             });
             throw new UnauthorizedError('Store is disabled');
+        }
+
+        // Verificar status do trial (email não confirmado bloqueia login)
+        if (user.store.trialStatus === TrialStatus.PENDING) {
+            logger.warn('Login failure: Email not confirmed', { userId: user.id, email: normalizedEmail });
+            await SecurityAuditService.logAuthFailure({
+                email: normalizedEmail,
+                storeSlug,
+                reason: 'EMAIL_NOT_CONFIRMED',
+                ipAddress: input.ipAddress,
+                userAgent: input.userAgent,
+            });
+            throw new AppError('Confirme seu e-mail para acessar o sistema.', 403, 'EMAIL_NOT_CONFIRMED');
+        }
+
+        // Trial expirado também bloqueia login
+        if (user.store.trialStatus === TrialStatus.EXPIRED) {
+            logger.warn('Login failure: Trial expired', { userId: user.id, email: normalizedEmail });
+            await SecurityAuditService.logAuthFailure({
+                email: normalizedEmail,
+                storeSlug,
+                reason: 'TRIAL_EXPIRED',
+                ipAddress: input.ipAddress,
+                userAgent: input.userAgent,
+            });
+            throw new AppError('Seu período de teste encerrou.', 403, 'TRIAL_EXPIRED');
+        }
+
+        // Conta cancelada bloqueia login
+        if (user.store.trialStatus === TrialStatus.CANCELLED) {
+            logger.warn('Login failure: Account cancelled', { userId: user.id, email: normalizedEmail });
+            await SecurityAuditService.logAuthFailure({
+                email: normalizedEmail,
+                storeSlug,
+                reason: 'ACCOUNT_CANCELLED',
+                ipAddress: input.ipAddress,
+                userAgent: input.userAgent,
+            });
+            throw new AppError('Conta cancelada.', 403, 'ACCOUNT_CANCELLED');
         }
 
         // Atualizar lastLoginAt

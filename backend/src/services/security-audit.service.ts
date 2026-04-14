@@ -17,7 +17,7 @@ export class SecurityAuditService {
     static async logAuthFailure(params: {
         email: string;
         storeSlug?: string;
-        reason: 'EMAIL_NOT_FOUND' | 'INVALID_PASSWORD' | 'ACCOUNT_DISABLED' | 'STORE_DISABLED' | 'MULTI_STORE_NO_SLUG' | 'STORE_MISMATCH' | 'STORE_NOT_FOUND';
+        reason: 'EMAIL_NOT_FOUND' | 'INVALID_PASSWORD' | 'ACCOUNT_DISABLED' | 'STORE_DISABLED' | 'MULTI_STORE_NO_SLUG' | 'STORE_MISMATCH' | 'STORE_NOT_FOUND' | 'EMAIL_NOT_CONFIRMED' | 'TRIAL_EXPIRED' | 'ACCOUNT_CANCELLED';
         ipAddress?: string;
         userAgent?: string;
         metadata?: Record<string, unknown>;
