@@ -51,7 +51,7 @@ export const generateCsrfTokenMiddleware = (
     res.cookie(CSRF_COOKIE_NAME, token, {
         httpOnly: false, // JS PRECISA ler para enviar no header
         secure: process.env.NODE_ENV === 'production',
-        sameSite: 'strict', // STRICT para máxima proteção CSRF
+        sameSite: 'lax', // LAX para permitir cross-origin em produção (cookie não é httpOnly)
         maxAge: CSRF_COOKIE_MAX_AGE,
         path: '/',
     });
@@ -202,6 +202,6 @@ export const clearCsrfCookie = (res: Response): void => {
         path: '/',
         httpOnly: false,
         secure: process.env.NODE_ENV === 'production',
-        sameSite: 'strict',
+        sameSite: 'lax',
     });
 };

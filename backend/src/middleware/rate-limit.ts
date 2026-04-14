@@ -105,6 +105,35 @@ const createFailingClosedStore = (prefix: string) => {
     });
 };
 
+// Fail-open store factory: se Redis cair, permite requests (em vez de bloquear tudo)
+// Usado em operações onde disponibilidade > segurança estrita
+function createFailingOpenStore(prefix: string, windowMs: number) {
+    return {
+        async increment(key: string): Promise<number> {
+            try {
+                const fullKey = `${prefix}${key}`;
+                const current = await redis.incr(fullKey);
+                await redis.expire(fullKey, Math.ceil(windowMs / 1000));
+                return current;
+            } catch {
+                return 0; // Fail-open: retorna 0 = sem rate limit
+            }
+        },
+        async decrement(key: string): Promise<number> {
+            try {
+                return await redis.decr(`${prefix}${key}`);
+            } catch {
+                return 0;
+            }
+        },
+        async resetKey(key: string): Promise<void> {
+            try {
+                await redis.del(`${prefix}${key}`);
+            } catch {}
+        },
+    };
+}
+
 const commonConfig = {
     standardHeaders: true,
     legacyHeaders: false,
@@ -146,13 +175,13 @@ export const authLimiter = rateLimit({
     }
 });
 
-// 1b. LOGIN — limite estrito contra brute-force (5/15min per IP + email)
-// CRÍTICO: usa fail-closed store - se Redis cair, login é BLOQUEADO (não permite brute-force)
+// 1b. LOGIN — limite contra brute-force (10/15min per IP + email)
+// Comportamento: fail-open (se Redis cair, permite login sem rate limiting)
 export const loginLimiter = rateLimit({
     ...commonConfig,
     windowMs: FIFTEEN_MINUTES_MS,
-    max: 5, // 5 tentativas / 15min - mesmo em dev, brute-force não é aceitável
-    store: createFailingClosedStore('rl:login:'),
+    max: 10, // 10 tentativas / 15min
+    store: createFailingOpenStore('rl:login:', FIFTEEN_MINUTES_MS), // fail-open
     // keyGenerator composto: IP + email para prevenir brute-force distribuído
     keyGenerator: (req) => {
         const ip = req.ip || 'unknown-ip';
