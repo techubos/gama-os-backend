@@ -2,6 +2,8 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { validateToken, saveTestResult, finalizeDiagnostic, setPortalVisibility } from './diagnostico.service.js';
 import { AppError } from '../../utils/errors.js';
 import { TestResult } from './diagnostico.types.js';
+import { authenticate } from '../../middleware/auth.js';
+import { AuthenticatedRequest } from '../../types/index.js';
 
 const router = Router();
 
@@ -86,12 +88,12 @@ router.post('/:serviceOrderId/finalizar', async (req: Request, res: Response, ne
  * PATCH /api/diagnostico/:serviceOrderId/visibility
  * Altera visibilidade no portal do cliente (requer auth — storeId do JWT).
  */
-router.patch('/:serviceOrderId/visibility', async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:serviceOrderId/visibility', authenticate, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { serviceOrderId } = req.params;
     const { visible } = req.body as { visible: boolean };
-    const userId = (req as any).user?.sub;
-    const userStoreId = (req as any).tenantId;
+    const userId = (req as AuthenticatedRequest).user?.sub;
+    const userStoreId = (req as AuthenticatedRequest).user?.storeId;
 
     if (typeof visible !== 'boolean') {
       throw new AppError('visible é obrigatório (boolean).', 400, 'INVALID_VISIBILITY');
