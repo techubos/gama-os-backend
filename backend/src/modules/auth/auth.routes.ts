@@ -106,4 +106,24 @@ router.post(
     ForgotPasswordController.resetPassword
 );
 
+// ============================================
+// LGPD — Dados do usuário
+// ============================================
+
+// GET /auth/my-data — Exporta todos os dados do usuário (LGPD Art. 48)
+router.get(
+    '/my-data',
+    authenticate,
+    injectTenant,
+    AuthController.getMyData
+);
+
+// DELETE /auth/my-data — Deleta a conta do usuário (LGPD Art. 17)
+router.delete(
+    '/my-data',
+    authenticate,
+    injectTenant,
+    AuthController.deleteMyData
+);
+
 export { router as authRoutes };

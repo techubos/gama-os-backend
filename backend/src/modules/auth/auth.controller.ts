@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { AuthService } from './auth.service.js';
+import { LGPDService } from './lgpd.service.js';
 import { AuditService } from '../../services/audit-service.js';
 import { AuthenticatedRequest } from '../../types/index.js';
 import { env } from '../../config/env.js';
@@ -264,6 +265,43 @@ export class AuthController {
                     csrfToken, // Retorna também no body para consumo via JS
                 },
             });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    /**
+     * GET /auth/my-data
+     * Exporta todos os dados do usuário (LGPD Art. 48)
+     */
+    static async getMyData(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const authReq = req as AuthenticatedRequest;
+            const data = await LGPDService.exportUserData(authReq.user.sub);
+            res.json({ success: true, items: data });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    /**
+     * DELETE /auth/my-data
+     * Deleta a conta do usuário (LGPD Art. 17)
+     */
+    static async deleteMyData(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const authReq = req as AuthenticatedRequest;
+            await LGPDService.deleteUserData(authReq.user.sub);
+
+            const refreshToken = req.cookies.refreshToken;
+            if (refreshToken) {
+                await AuthService.logout(refreshToken);
+            }
+
+            res.clearCookie('refreshToken', { path: '/' });
+            res.clearCookie('csrf_token', { path: '/' });
+
+            res.json({ success: true, message: 'Conta deletada com sucesso.' });
         } catch (error) {
             next(error);
         }
