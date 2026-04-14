@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { AuthenticatedRequest } from '../types/index.js';
 import { logger } from '../config/logger.js';
+import { UnauthorizedError } from '../utils/errors.js';
 
 /**
  * Tenant Guard - Valida que o tenant está presente em rotas protegidas
@@ -31,7 +32,7 @@ export const tenantGuard = (
             message: 'Requisição autenticada sem storeId'
         });
         
-        return next(new Error('Tenant não identificado para rota protegida'));
+        return next(new UnauthorizedError('Tenant não identificado para rota protegida'));
     }
     
     // Validar que storeId é formato válido (UUID ou CUID)
@@ -43,7 +44,7 @@ export const tenantGuard = (
             message: 'storeId inválido detectado'
         });
         
-        return next(new Error('Tenant inválido'));
+        return next(new UnauthorizedError('Tenant inválido'));
     }
     
     next();

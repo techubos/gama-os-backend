@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { ServiceOrderController } from './service-order.controller.js';
 import { requirePermission } from '../../middleware/permissions.js';
-import { validateBody } from '../../middleware/validate.js';
+import { validateBody, validateQuery } from '../../middleware/validate.js';
 import {
     createServiceOrderSchema,
     updateServiceOrderSchema,
@@ -10,6 +10,7 @@ import {
     updateKanbanSchema,
     calculateServiceOrderSchema,
     calculatePaymentSchema,
+    listServiceOrdersSchema,
 } from './service-order.schemas.js';
 
 const router = Router();
@@ -34,6 +35,7 @@ router.get(
 router.get(
     '/',
     requirePermission('service_orders:read'),
+    validateQuery(listServiceOrdersSchema),
     ServiceOrderController.list
 );
 

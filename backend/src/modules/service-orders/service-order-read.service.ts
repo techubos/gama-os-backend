@@ -165,7 +165,7 @@ export class ServiceOrderReadService {
      */
     static async getByPortalToken(osId: string | undefined, token: string) {
         const client = await prisma.client.findFirst({
-            where: { portalToken: token }
+            where: { portalToken: token, deletedAt: null }
         });
 
         if (!client) {

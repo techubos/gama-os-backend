@@ -5,8 +5,8 @@ import { requirePermission } from '../../middleware/permissions.js';
 import { injectTenant as requireTenant } from '../../middleware/tenant.js';
 import { requireFeature } from '../../middleware/plan-guard.middleware.js';
 import { microCache } from '../../middleware/cache.middleware.js';
-import { validateBody } from '../../middleware/validate.js';
-import { createCommissionRuleSchema, updateCommissionRuleSchema } from './employee.schemas.js';
+import { validateBody, validateQuery } from '../../middleware/validate.js';
+import { createCommissionRuleSchema, updateCommissionRuleSchema, listEmployeesSchema } from './employee.schemas.js';
 
 const router = Router();
 
@@ -15,7 +15,7 @@ router.use(requireTenant);
 router.use(requireFeature('FUNCIONARIOS'));
 
 // GET /api/employees - Listar todos funcionários da loja
-router.get('/', requirePermission('employees:read'), EmployeeController.list);
+router.get('/', requirePermission('employees:read'), validateQuery(listEmployeesSchema), EmployeeController.list);
 
 // GET /api/employees/ranking - Ranking de performance
 router.get('/ranking', requirePermission('employees:read'), microCache(5), EmployeeController.getRanking);

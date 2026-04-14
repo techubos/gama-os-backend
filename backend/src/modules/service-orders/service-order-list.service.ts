@@ -382,15 +382,14 @@ export class ServiceOrderListService {
      * datas e garantia sejam registrados corretamente.
      */
     static async updateKanbanStatus(storeId: string, id: string, userId: string, status: any, technicianId?: string) {
-        // Se o técnico mudou, atualizar separadamente
-        if (technicianId) {
-            await prisma.serviceOrder.update({
-                where: { id, storeId },
-                data: { technicianId }
-            });
-        }
-
-        // Usar o fluxo completo de updateStatus para registrar tudo
-        return await ServiceOrderService.updateStatus(storeId, id, userId, { status });
+        return await prisma.$transaction(async () => {
+            if (technicianId) {
+                await prisma.serviceOrder.update({
+                    where: { id, storeId },
+                    data: { technicianId }
+                });
+            }
+            return await ServiceOrderService.updateStatus(storeId, id, userId, { status });
+        });
     }
 }

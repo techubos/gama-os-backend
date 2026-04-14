@@ -70,7 +70,7 @@ export const ServiceOrderService = {
     create: async function(storeId: string, userId: string, input: CreateServiceOrderInput) {
         // Verificar que o cliente pertence à loja
         const client = await prisma.client.findFirst({
-            where: { id: input.clientId, storeId },
+            where: { id: input.clientId, storeId, deletedAt: null },
         });
         if (!client) {
             throw new NotFoundError('Client');
@@ -550,7 +550,7 @@ export const ServiceOrderService = {
                 updateData.paidAmount = 0;
                 updateData.paymentStatus = 'PENDING';
 
-                const items = existing.serviceItems;
+                const items = existing.serviceItems || [];
                 for (const item of items) {
                     if (item.productId) {
                         const product = await tx.product.findFirst({

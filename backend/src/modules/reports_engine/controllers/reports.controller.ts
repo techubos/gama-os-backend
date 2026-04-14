@@ -68,12 +68,11 @@ export class ReportsController {
             res.json(data);
         } catch (error: any) {
             logger.error('Erro em getExecutiveSummary:', error);
-            res.status(500).json({ 
+            res.status(500).json({
                 success: false,
                 error: {
                     code: 'INTERNAL_ERROR',
-                    message: 'Erro ao gerar relatório executivo',
-                    details: error.message
+                    message: 'Erro ao gerar relatório executivo'
                 }
             });
         }

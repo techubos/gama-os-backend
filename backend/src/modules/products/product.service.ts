@@ -485,24 +485,27 @@ export class ProductService {
 
         // Usar $queryRawUnsafe para filtrar no banco (aproveita índices compostos storeId+stock)
         // Prisma não suporta comparação entre campos (stock <= minStock), então SQL puro
-        // FIX: Usar $queryRawUnsafe com string concat para WHERE clause
+        // FIX: Usar $queryRawUnsafe com parâmetros para evitar SQL injection
+        // O storeId vem do JWT e é concatenado diretamente - deve ser parametrizado
 
         const pageSize = 100;
 
-        // Build WHERE clause - Prisma $queryRaw com tagged template literals trata ${} como parâmetros
-        // então usamos $queryRawUnsafe para concatenação direta de SQL que controlada
-        let sqlConditions = `"storeId" = '${storeId}'`;
+        // Build WHERE clause com parâmetros seguros ($1, $2...)
+        // storeId é passado como parâmetro, não concatenado diretamente na SQL
+        const params: (string | number)[] = [storeId];
+        let paramIndex = 1;
+        let sql = `SELECT id, name, sku, stock, "minStock", category, "costPrice", "salePrice" FROM "Product" WHERE "storeId" = $${paramIndex++}`;
+
         if (includeOut) {
-            sqlConditions += ` AND "stock" <= 0`;
+            sql += ` AND "stock" <= 0`;
         }
         if (includeLow) {
-            sqlConditions += ` AND "stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0`;
+            sql += ` AND "stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0`;
         }
-
-        const criticalSql = `SELECT id, name, sku, stock, "minStock", category, "costPrice", "salePrice" FROM "Product" WHERE ${sqlConditions} ORDER BY "stock" ASC LIMIT ${pageSize} OFFSET 0`;
+        sql += ` ORDER BY "stock" ASC LIMIT ${pageSize} OFFSET 0`;
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const critical = await (prisma.$queryRawUnsafe as any)(criticalSql);
+        const critical = await prisma.$queryRawUnsafe(sql, ...params) as any;
 
         // Contagens usam queries separadas (índices compostos)
         const [outOfStockCount, lowStockCount] = await Promise.all([

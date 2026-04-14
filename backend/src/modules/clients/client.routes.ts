@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import { ClientController } from './client.controller.js';
 import { requirePermission } from '../../middleware/permissions.js';
-import { validateBody } from '../../middleware/validate.js';
+import { validateBody, validateQuery } from '../../middleware/validate.js';
 import { validateId } from '../../middleware/validate-id.js';
-import { createClientSchema, updateClientSchema } from './client.schemas.js';
+import { createClientSchema, updateClientSchema, listClientsSchema } from './client.schemas.js';
 
 const router = Router();
 
@@ -20,6 +20,7 @@ router.get(
 router.get(
     '/',
     requirePermission('clients:read'),
+    validateQuery(listClientsSchema),
     ClientController.list
 );
 

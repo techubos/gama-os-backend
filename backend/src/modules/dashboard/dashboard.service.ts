@@ -43,7 +43,8 @@ export class DashboardService {
         const newClientsCount = await prisma.client.count({
             where: {
                 storeId,
-                createdAt: { gte: startOfMonth }
+                createdAt: { gte: startOfMonth },
+                deletedAt: null,
             }
         });
 

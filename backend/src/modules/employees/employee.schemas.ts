@@ -77,3 +77,12 @@ export const updateCommissionRuleSchema = z.object({
     value: z.number().nonnegative().max(500, 'Comissão não pode exceder 500%').optional(),
     isActive: z.boolean().optional(),
 });
+
+export const listEmployeesSchema = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    search: z.string().optional(),
+    status: z.enum(['active', 'inactive', 'all']).optional().default('all'),
+    sortBy: z.enum(['name', 'createdAt']).optional().default('createdAt'),
+    sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
+});

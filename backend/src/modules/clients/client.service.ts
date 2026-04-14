@@ -313,7 +313,7 @@ export class ClientService {
         return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             // Verificar existência
             const existing = await tx.client.findFirst({
-                where: { id: clientId, storeId },
+                where: { id: clientId, storeId, deletedAt: null },
             });
 
             if (!existing) {
@@ -473,7 +473,7 @@ export class ClientService {
      */
     static async exportClientData(storeId: string, clientId: string, requestingUserId: string): Promise<object> {
         const client = await prisma.client.findFirst({
-            where: { id: clientId, storeId },
+            where: { id: clientId, storeId, deletedAt: null },
         });
 
         if (!client) {
