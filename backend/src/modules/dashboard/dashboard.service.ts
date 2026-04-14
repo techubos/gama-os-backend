@@ -61,19 +61,19 @@ export class DashboardService {
         });
 
         // Alerta 2: Produtos sem estoque (stock = 0)
+        // FIX: Removido isActive que não existe no schema de Product
         const outOfStockCount = await prisma.product.count({
             where: {
                 storeId,
-                isActive: true,
                 stock: { equals: 0 }
             }
         });
 
         // Alerta 3: Produtos com estoque baixo (0 < stock <= minStock)
+        // FIX: Removido isActive que não existe no schema de Product
         const lowStockCount = await prisma.product.count({
             where: {
                 storeId,
-                isActive: true,
                 stock: { gt: 0 },
                 minStock: { gt: 0 },
             }

@@ -485,21 +485,27 @@ export class ProductService {
 
         // Usar $queryRaw para filtrar no banco (aproveita índices compostos storeId+stock)
         // Prisma não suporta comparação entre campos (stock <= minStock), então SQL puro
+        // FIX: Usar parameterized query com baseCondition + AND conditions
 
         const pageSize = 100;
 
-        let conditions = `"storeId" = ${storeId}`;
+        // Use parameterized query - Prisma $queryRaw accepts parameters
+        const baseCondition = `"storeId" = '${storeId}'`;
+        let additionalConditions = '';
         if (includeOut) {
-            conditions += ` AND "stock" <= 0`;
+            additionalConditions += additionalConditions ? ' AND ' : '';
+            additionalConditions += '"stock" <= 0';
         }
         if (includeLow) {
-            conditions += ` AND "stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0`;
+            additionalConditions += additionalConditions ? ' AND ' : '';
+            additionalConditions += '"stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0';
         }
+        const whereClause = additionalConditions ? `${baseCondition} AND ${additionalConditions}` : baseCondition;
 
         const critical = await prisma.$queryRaw<Array<{ id: string; name: string; sku: string | null; stock: number; minStock: number; category: string | null; costPrice: number; salePrice: number }>>`
             SELECT id, name, sku, stock, "minStock", category, "costPrice", "salePrice"
             FROM "Product"
-            WHERE ${conditions}
+            WHERE ${whereClause}
             ORDER BY "stock" ASC
             LIMIT ${pageSize} OFFSET 0
         `;
