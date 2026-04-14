@@ -49,14 +49,7 @@ export class AuthController {
                 riskLevel: 'MEDIUM',
             });
 
-            res.cookie('accessToken', result.tokens.accessToken, {
-                httpOnly: true,
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite(),
-                path: '/',
-                maxAge: 15 * 60 * 1000, // 15m
-            });
-
+            // Refresh token cookie (httpOnly) - access token goes to memory via response body
             res.cookie('refreshToken', result.tokens.refreshToken, {
                 httpOnly: true,
                 secure: getCookieSecureFlag(),
@@ -65,11 +58,21 @@ export class AuthController {
                 maxAge: 7 * 24 * 60 * 60 * 1000, // 7d
             });
 
+            // CSRF token cookie (JS-readable)
+            const csrfToken = crypto.randomBytes(32).toString('hex');
+            res.cookie('csrf_token', csrfToken, {
+                httpOnly: false,
+                secure: getCookieSecureFlag(),
+                sameSite: getCookieSameSite(),
+                maxAge: 24 * 60 * 60 * 1000, // 24h
+            });
+
             res.status(201).json({
                 success: true,
                 items: {
                     user: result.user,
                     store: result.store,
+                    accessToken: result.tokens.accessToken, // Access token goes to memory
                 },
             });
         } catch (error) {
@@ -121,7 +124,7 @@ export class AuthController {
 
             res.json({
                 success: true,
-                items: { user: result.user, store: result.store },
+                items: { user: result.user, store: result.store, accessToken: result.tokens.accessToken },
             });
         } catch (error) {
             next(error);
@@ -235,7 +238,7 @@ export class AuthController {
 
             res.json({
                 success: true,
-                items: { user: result.user, store: result.store },
+                items: { user: result.user, store: result.store, accessToken: result.tokens.accessToken },
             });
         } catch (error) {
             next(error);
