@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import * as bcrypt from 'bcryptjs';
 import { AuthService } from './auth.service.js';
 import { LGPDService } from './lgpd.service.js';
 import { AuditService } from '../../services/audit-service.js';
@@ -9,6 +10,7 @@ import { env } from '../../config/env.js';
 import { prisma } from '../../config/database.js';
 import { redis } from '../../config/redis.js';
 import { generateCsrfTokenMiddleware, clearCsrfCookie } from '../../middleware/csrf.js';
+import { AppError } from '../../utils/errors.js';
 
 const getCookieSameSite = (): 'strict' | 'lax' | 'none' => {
     // 'lax' é NECESSÁRIO para cross-origin requests (frontend:3000 -> api:3001)
@@ -290,10 +292,33 @@ export class AuthController {
     /**
      * DELETE /auth/my-data
      * Deleta a conta do usuário (LGPD Art. 17)
+     * CRITICAL 2: Requires password re-authentication to prevent XSS/CSRF account deletion
      */
     static async deleteMyData(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
+            const { password } = req.body;
+
+            if (!password) {
+                throw new AppError('Senha obrigatória para deletar conta', 400, 'PASSWORD_REQUIRED');
+            }
+
+            // Fetch user to verify password
+            const user = await prisma.user.findUnique({
+                where: { id: authReq.user.sub },
+                select: { passwordHash: true },
+            });
+
+            if (!user) {
+                throw new AppError('Usuário não encontrado', 404);
+            }
+
+            // CRITICAL 2: Verify password before deletion
+            const passwordValid = await bcrypt.compare(password, user.passwordHash);
+            if (!passwordValid) {
+                throw new AppError('Senha incorreta', 401, 'INVALID_PASSWORD');
+            }
+
             await LGPDService.deleteUserData(authReq.user.sub);
 
             const refreshToken = req.cookies.refreshToken;

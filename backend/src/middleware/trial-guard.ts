@@ -116,14 +116,14 @@ export async function trialGuard(
         return next();
     }
   } catch (error) {
-    // ❌ SE DB FALHAR, NEGAR ACESSO — segurança primeiro
-    logger.error('[TrialGuard] Erro ao verificar status do trial', { error, storeId: authReq.storeId });
-    res.status(503).json({
-      success: false,
-      error: {
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Serviço temporariamente indisponível. Tente novamente em alguns minutos.',
-      },
+    // ⚠️ FAIL-OPEN: Se DB falhar, permitir request através (disponibilidade > segurança estrita)
+    // Comentário intencional: bloqueios de trial são verificação secundária de segurança
+    // O sistema de auth já validou o JWT - se DB cair, não bloqueamos o usuário validado
+    // Isso evita outage total quando o DB está sobrecarregado
+    logger.error('[TrialGuard] Erro ao verificar status do trial - fail-open intencional', {
+      error: error instanceof Error ? error.message : 'Unknown error',
+      storeId: authReq.storeId
     });
+    next(); // Allow through
   }
 }

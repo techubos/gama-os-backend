@@ -12,7 +12,7 @@ export class EmailService {
   private provider: 'console' | 'resend';
 
   constructor() {
-    this.provider = process.env.EMAIL_PROVIDER === 'resend' ? 'resend' : 'console';
+    this.provider = env.EMAIL_PROVIDER === 'resend' ? 'resend' : 'console';
   }
 
   async send(options: EmailOptions): Promise<void> {

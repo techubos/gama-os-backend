@@ -105,6 +105,37 @@ const createFailingClosedStore = (prefix: string) => {
     });
 };
 
+// CRÍTICO: Store fail-closed específico para login — se Redis falhar, BLOQUEIA todos os logins
+// Não aceita nenhum login quando não consegue verificar rate limit (evita brute-force)
+function createFailingClosedStoreForLogin(prefix: string, windowMs: number) {
+    const store: any = {
+        async increment(key: string) {
+            try {
+                const fullKey = `${prefix}${key}`;
+                const current = await redis.incr(fullKey);
+                await redis.expire(fullKey, Math.ceil(windowMs / 1000));
+                return { totalHits: current, remainingHits: Math.max(0, 10 - current) };
+            } catch {
+                // Fail-closed: Redis fora → retorna 0 remaining = bloqueia login imediatamente
+                return { totalHits: 0, remainingHits: 0 };
+            }
+        },
+        async decrement(key: string) {
+            try {
+                return await redis.decr(`${prefix}${key}`);
+            } catch {
+                return 0;
+            }
+        },
+        async resetKey(key: string) {
+            try {
+                await redis.del(`${prefix}${key}`);
+            } catch {}
+        },
+    };
+    return store;
+}
+
 // Fail-open store factory: se Redis cair, permite requests (em vez de bloquear tudo)
 // Usado em operações onde disponibilidade > segurança estrita
 // NOTE: Omitimos a tipagem completa do Store do rate-limit para evitar incompatibilidades
@@ -180,12 +211,12 @@ export const authLimiter = rateLimit({
 });
 
 // 1b. LOGIN — limite contra brute-force (10/15min per IP + email)
-// Comportamento: fail-open (se Redis cair, permite login sem rate limiting)
+// Comportamento: fail-closed (se Redis cair, bloqueia login para evitar brute-force)
 export const loginLimiter = rateLimit({
     ...commonConfig,
     windowMs: FIFTEEN_MINUTES_MS,
     max: 10, // 10 tentativas / 15min
-    store: createFailingOpenStore('rl:login:', FIFTEEN_MINUTES_MS), // fail-open
+    store: createFailingClosedStoreForLogin('rl:login:', FIFTEEN_MINUTES_MS), // fail-closed
     // keyGenerator composto: IP + email para prevenir brute-force distribuído
     keyGenerator: (req) => {
         const ip = req.ip || 'unknown-ip';

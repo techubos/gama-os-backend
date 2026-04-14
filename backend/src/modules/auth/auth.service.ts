@@ -320,11 +320,11 @@ export class AuthService {
     }
 
     /**
-     * Simple refresh token rotation.
-     * Validates token in Redis, issues new access token, updates lastUsedAt.
+     * Full refresh token rotation per OWASP.
+     * Validates old token, generates NEW refresh token, revokes old one.
      */
     static async refresh(refreshToken: string) {
-        const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+        const oldTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
         // Verify JWT first
         let payload: JWTPayload;
@@ -336,7 +336,7 @@ export class AuthService {
         }
 
         // Check Redis
-        const tokenData = await getRefreshToken(tokenHash);
+        const tokenData = await getRefreshToken(oldTokenHash);
         if (!tokenData) {
             throw new UnauthorizedError('Refresh token expired or revoked');
         }
@@ -350,26 +350,21 @@ export class AuthService {
             throw new UnauthorizedError('Refresh token expired');
         }
 
-        // Generate new access token (no rotation - same refresh token)
-        const newAccessToken = jwt.default.sign(
-            {
-                sub: payload.sub,
-                storeId: tokenData.storeId,
-                role: payload.role,
-                permissions: payload.permissions || [],
-                jti: crypto.randomBytes(16).toString('hex'),
-            },
-            env.JWT_SECRET,
-            { expiresIn: parseDuration(env.JWT_ACCESS_EXPIRY) }
+        // Revoke OLD token FIRST (before generating new one) - proper rotation
+        await this.logout(refreshToken);
+
+        // Generate new tokens (access + refresh)
+        const newTokens = await this.generateTokens(
+            payload.sub,
+            tokenData.storeId,
+            payload.role,
+            payload.permissions || []
         );
 
-        // Update lastUsedAt in Redis
-        await setRefreshToken(tokenHash, {
-            ...tokenData,
-            lastUsedAt: new Date(),
-        }, 604800);
-
-        return { accessToken: newAccessToken };
+        return {
+            accessToken: newTokens.accessToken,
+            refreshToken: newTokens.refreshToken,
+        };
     }
 
     /**
@@ -433,7 +428,7 @@ export class AuthService {
             throw new ForbiddenError('Access denied to this store');
         }
 
-        // Revoke old token
+        // Revoke old token FIRST (wait for completion before generating new tokens)
         if (oldRefreshToken) {
             await this.logout(oldRefreshToken);
         }

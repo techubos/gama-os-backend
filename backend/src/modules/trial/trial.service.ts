@@ -303,7 +303,8 @@ export class TrialService {
     // Não revelar se e-mail existe — adicionar delay fixo para uniformizar tempo de resposta
     if (!trialLead || trialLead.trialStatus !== TrialStatus.PENDING) {
       // SECURITY: Delay fixo para prevnir timing attack (enumeração de e-mails via resposta lenta)
-      await new Promise(resolve => setTimeout(resolve, 100));
+      // CRITICAL 5: Increased to 400ms for better constant-time protection
+      await new Promise(resolve => setTimeout(resolve, 400));
       return { sent: true };
     }
 

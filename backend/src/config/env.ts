@@ -21,6 +21,8 @@ export const env = {
     FORCE_SECURE_COOKIES: process.env.FORCE_SECURE_COOKIES === 'true',
     SENTRY_DSN: process.env.SENTRY_DSN || '',
     PUBLIC_WEB_URL: process.env.PUBLIC_WEB_URL || 'http://localhost:3000',
+    // Email Provider: 'console' (default, logs to console) or 'resend' (sends real emails)
+    EMAIL_PROVIDER: process.env.EMAIL_PROVIDER || 'console',
     // Resend Email
     RESEND_API_KEY: process.env.RESEND_API_KEY || '',
     RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL || 'noreply@gamaos.com.br',
