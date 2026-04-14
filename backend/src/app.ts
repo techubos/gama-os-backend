@@ -129,13 +129,19 @@ app.use(cookieParser());
 
 // ============================
 // RETROCOMPAT: Authenticated serving for /uploads/* paths
+// SECURITY FIX: Added tenant ownership validation (was cross-tenant exposure)
 // URLs saved in DB look like /uploads/os-photos/filename.jpg
-// We serve them here with auth check — no public static exposure
+// We serve them here with auth check + ownership validation
 // ============================
-app.get('/uploads/:type/:filename', _authMiddleware as any, _tenantMiddleware as any, (req, res, next) => {
+app.get('/uploads/:type/:filename', _authMiddleware as any, _tenantMiddleware as any, async (req, res, next) => {
     try {
         const type = req.params.type as string;
         const filename = req.params.filename as string;
+        const storeId = (req as any).tenantId as string;
+
+        if (!storeId) {
+            return res.status(401).json({ success: false, error: 'Unauthorized' });
+        }
 
         // Validate allowed types
         if (!['os-photos', 'generic', 'device-photos'].includes(type)) {
@@ -143,19 +149,76 @@ app.get('/uploads/:type/:filename', _authMiddleware as any, _tenantMiddleware as
         }
 
         // Sanitize filename — prevent path traversal
-        // Reject any path traversal attempts
-        if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+        if (filename.includes('..') || filename.includes('/') || filename.includes('\\') || filename.includes('\x00')) {
             return res.status(400).json({ success: false, error: 'Invalid filename' });
         }
-        // Only allow safe characters with extension (stricter pattern)
-        if (!/^[a-zA-Z0-9\-_]+\.[a-zA-Z0-9]+$/.test(filename)) {
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9\-_]*\.[a-zA-Z0-9]+$/.test(filename)) {
             return res.status(400).json({ success: false, error: 'Invalid filename format' });
         }
 
-        const filePath = path.resolve(process.cwd(), 'uploads', type, filename);
+        // SECURITY: Validate ownership per type (cross-tenant isolation)
+        const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', type);
 
-        if (!fs.existsSync(filePath)) {
-            return res.status(404).json({ success: false, error: 'File not found' });
+        if (type === 'os-photos') {
+            const osPhoto = await prisma.oSPhoto.findFirst({
+                where: { filename, storeId },
+                select: { storeId: true },
+                take: 1,
+            });
+            if (!osPhoto) {
+                const filePath = path.resolve(UPLOAD_DIR, filename);
+                try { await fs.promises.stat(filePath); } catch {
+                    return res.status(404).json({ success: false, error: 'Not found' });
+                }
+                return res.status(403).json({ success: false, error: 'Access denied' });
+            }
+            if (osPhoto.storeId !== storeId) {
+                return res.status(403).json({ success: false, error: 'Access denied' });
+            }
+        }
+        else if (type === 'generic') {
+            const products = await prisma.product.findMany({
+                where: { storeId },
+                select: { photos: true },
+                take: 500, // SECURITY: hard limit
+            });
+            const hasOwnership = products.some((p: any) => {
+                const photos = p.photos as string[] | null;
+                return photos?.some((url: string) => url.includes(filename)) ?? false;
+            });
+            if (!hasOwnership) {
+                const filePath = path.resolve(UPLOAD_DIR, filename);
+                try { await fs.promises.stat(filePath); } catch {
+                    return res.status(404).json({ success: false, error: 'Not found' });
+                }
+                return res.status(403).json({ success: false, error: 'Access denied' });
+            }
+        }
+        else if (type === 'device-photos') {
+            const deviceUnits = await prisma.deviceUnit.findMany({
+                where: { storeId },
+                select: { photos: true },
+                take: 500, // SECURITY: hard limit
+            });
+            const hasOwnership = deviceUnits.some((d: any) => {
+                const photos = d.photos as string[] | null;
+                return photos?.some((url: string) => url.includes(filename)) ?? false;
+            });
+            if (!hasOwnership) {
+                const filePath = path.resolve(UPLOAD_DIR, filename);
+                try { await fs.promises.stat(filePath); } catch {
+                    return res.status(404).json({ success: false, error: 'Not found' });
+                }
+                return res.status(403).json({ success: false, error: 'Access denied' });
+            }
+        }
+
+        const filePath = path.resolve(UPLOAD_DIR, filename);
+
+        try {
+            await fs.promises.stat(filePath);
+        } catch {
+            return res.status(404).json({ success: false, error: 'Not found' });
         }
 
         const ext = path.extname(filePath).toLowerCase();
@@ -166,6 +229,8 @@ app.get('/uploads/:type/:filename', _authMiddleware as any, _tenantMiddleware as
         };
         res.setHeader('Content-Type', contentTypes[ext] || 'application/octet-stream');
         res.setHeader('Cache-Control', `private, max-age=${ONE_HOUR_SECONDS}`);
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         fs.createReadStream(filePath).pipe(res);
     } catch (error) {
         next(error);
@@ -246,6 +311,7 @@ app.get('/api/health', async (_req, res) => {
 app.get('/api/public/quotes/:id', (req, res, next) => QuoteController.getPublicQuote(req, res, next));
 app.post('/api/public/quotes/:id/approve', (req, res, next) => QuoteController.approvePublicQuote(req, res, next));
 app.post('/api/public/quotes/:id/reject', (req, res, next) => QuoteController.rejectPublicQuote(req, res, next));
+app.get('/api/public/warranties/:token', (req, res, next) => WarrantyController.getByToken(req, res, next));
 
 // ============================
 // ROUTES (carregados dinamicamente para evitar ciclos ESM)
@@ -291,6 +357,7 @@ async function setupRoutes() {
         onboardingMod,
         couponMod,
         affiliateMod,
+        diagnosticoMod,
     ] = await Promise.all([
         import('./modules/auth/auth.routes.js'),
         import('./modules/clients/client.routes.js'),
@@ -328,6 +395,7 @@ async function setupRoutes() {
         import('./modules/onboarding/onboarding.routes.js'),
         import('./modules/coupons/coupon.routes.js'),
         import('./modules/affiliates/affiliate.routes.js'),
+        import('./modules/diagnostico/diagnostico.routes.js'),
     ]);
 
     // Extract routes from modules (handle both ESM and CommonJS wrapped exports)
@@ -367,6 +435,7 @@ async function setupRoutes() {
     const onboardingRoutes = extractRouter(onboardingMod);
     const couponRoutes = couponMod.couponRoutes || extractRouter(couponMod);
     const affiliateRoutes = affiliateMod.affiliateRoutes || extractRouter(affiliateMod);
+    const diagnosticoRoutes = diagnosticoMod.diagnosticoRoutes || extractRouter(diagnosticoMod);
 
     // Register all routes
     app.use('/api/auth', authRoutes);
@@ -405,6 +474,7 @@ async function setupRoutes() {
     app.use('/api/onboarding', onboardingRoutes);
     app.use('/api/coupons', couponRoutes);
     app.use('/api/affiliates', affiliateRoutes);
+    app.use('/api/diagnostico', diagnosticoRoutes);
 
     logger.info('All routes loaded successfully');
 
