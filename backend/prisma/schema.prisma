@@ -15,7 +15,7 @@ model Store {
   phone                 String?
   address               Json?
   settings              Json?                  @default("{}")
-  planType              PlanType               @default(ESSENCIAL)
+  plan                  PlanType               @default(ESSENCIAL)
   maxUsers              Int                    @default(1)
   maxStores             Int                    @default(1)
   planCreatedAt         DateTime               @default(now())
@@ -149,6 +149,8 @@ model User {
   store                  Store                  @relation(fields: [storeId], references: [id])
   salesRelatedWarranties Warranty[]             @relation("UserToWarranty")
   warrantiesClaimed      WarrantyClaim[]        @relation("TechnicianClaims")
+  passwordResetTokens    PasswordResetToken[]
+  diagnosticResults      DiagnosticResult[]
 
   @@unique([email, storeId])
   @@index([storeId])
@@ -167,6 +169,19 @@ model RefreshToken {
 
   @@index([userId])
   @@index([storeId])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  isUsed    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
 }
 
 model Client {
@@ -254,6 +269,31 @@ model SaleSequence {
   store      Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
 }
 
+enum DiagnosticStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  REJECTED
+}
+
+model DiagnosticResult {
+  id             String           @id @default(cuid())
+  serviceOrderId String           @unique
+  token          String           @unique @default(uuid())
+  status         DiagnosticStatus @default(PENDING)
+  results        Json             @default("{}")
+  technicianId   String?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  serviceOrder   ServiceOrder     @relation(fields: [serviceOrderId], references: [id], onDelete: Restrict)
+  technician     User?            @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+
+  @@index([serviceOrderId])
+  @@index([token])
+}
+
 model ServiceOrder {
   id                 String          @id @default(cuid())
   storeId            String
@@ -296,8 +336,9 @@ model ServiceOrder {
   approvedAt         DateTime?
   lastContactAt      DateTime?       @default(now())
   lostAt             DateTime?
-  rejectionReason    String?
-  photos             OSPhoto[]
+  rejectionReason          String?
+  portalDiagnosticVisibility Boolean     @default(false)
+  photos                    OSPhoto[]
   payments           Payment[]
   serviceItems       ServiceItem[]
   client             Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
@@ -307,7 +348,7 @@ model ServiceOrder {
   statusHistory      StatusHistory[]
   tasks              Task[]
   warranties         Warranty[]
-
+  diagnosticResult  DiagnosticResult?
   @@unique([storeId, osNumber])
   @@index([storeId])
   @@index([storeId, status])
@@ -428,6 +469,7 @@ model AuditLog {
   @@index([storeId, createdAt])
   @@index([storeId, riskLevel])
   @@index([storeId, action])
+  @@index([storeId, userId, createdAt]) // HIGH: user activity audit queries
 }
 
 model Sale {
@@ -506,6 +548,7 @@ model CashMovement {
   @@index([storeId])
   @@index([storeId, createdAt])
   @@index([referenceId])
+  @@index([operatorId]) // HIGH: used in operator filter queries
 }
 
 model Product {
@@ -652,22 +695,24 @@ model DeviceDemand {
 }
 
 model StockMovement {
-  id          String        @id @default(cuid())
-  storeId     String
-  productId   String
-  type        StockMoveType
-  quantity    Int
-  costPrice   Int?
-  referenceId String?
-  reason      String?
-  operatorId  String
-  createdAt   DateTime      @default(now())
-  product     Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  id            String        @id @default(cuid())
+  storeId       String
+  productId     String
+  type          StockMoveType
+  quantity      Int
+  costPrice     Int?
+  referenceId   String?
+  reason        String?
+  operatorId    String
+  idempotencyKey String?     // Previne duplicação de entradas por retry/clique
+  createdAt     DateTime      @default(now())
+  product       Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([productId])
   @@index([storeId])
   @@index([storeId, createdAt])
   @@index([productId, createdAt])
+  @@index([storeId, idempotencyKey])
 }
 
 model CardMachine {
@@ -723,15 +768,16 @@ model CostCenter {
 }
 
 model TransactionCategory {
-  id           String                 @id @default(cuid())
-  storeId      String
-  name         String
-  type         TransactionType
-  isActive     Boolean                @default(true)
-  createdAt    DateTime               @default(now())
-  updatedAt    DateTime               @updatedAt
-  transactions FinancialTransaction[]
-  store        Store                  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  id             String                 @id @default(cuid())
+  storeId        String
+  name           String
+  type           TransactionType
+  classification  ExpenseClassification  @default(OTHER)
+  isActive       Boolean                @default(true)
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+  transactions   FinancialTransaction[]
+  store          Store                  @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@index([storeId])
 }
@@ -815,6 +861,7 @@ model CommissionRule {
 
   @@index([storeId])
   @@index([userId])
+  @@index([roleApplied]) // HIGH: used in role-based commission filters
 }
 
 model Commission {
@@ -869,6 +916,7 @@ model CommissionAdjustment {
   @@index([storeId])
   @@index([storeId, status])
   @@index([userId])
+  @@index([storeId, createdAt]) // HIGH: date range queries by store
 }
 
 model Goal {
@@ -1013,6 +1061,7 @@ model Quote {
   updatedAt     DateTime        @updatedAt
   lastContactAt DateTime?       @default(now())
   lostAt        DateTime?
+  version       Int             @default(0) // Optimistic locking
   client        Client?         @relation(fields: [clientId], references: [id], onDelete: SetNull)
   seller        User            @relation(fields: [sellerId], references: [id], onDelete: Cascade)
   store         Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
@@ -1396,6 +1445,7 @@ enum OSStatus {
   WAITING_PICKUP
   DELIVERED
   CANCELLED
+  DIAGNOSIS_PENDING
 }
 
 enum OSPriority {
@@ -1507,6 +1557,17 @@ enum TransactionStatus {
   PENDING
   PAID
   CANCELLED
+}
+
+enum ExpenseClassification {
+  COMMISSION
+  GUARANTEE
+  RENT
+  SALARY
+  OPERATIONAL
+  FINANCIAL
+  TAX
+  OTHER
 }
 
 enum CommissionType {
@@ -1804,7 +1865,7 @@ model Coupon {
   type           CouponType
   discountPct    Float? // ex: 20 = 20%
   discountDays   Int? // dias grátis adicionais
-  discountAmount Float? // valor em R$ de crédito
+  discountAmount Decimal?  @db.Decimal(10, 2) // valor em R$ de crédito
   maxUses        Int? // null = ilimitado
   usedCount      Int        @default(0)
   validFrom      DateTime   @default(now())
@@ -1878,7 +1939,7 @@ model AffiliateCommission {
   affiliateId    String
   referralId     String
   referenceMonth DateTime
-  amount         Float
+  amount         Decimal                  @db.Decimal(10, 2)
   status         AffiliateCommissionStatus @default(PENDING)
   paidAt         DateTime?
   pixTxId        String?
