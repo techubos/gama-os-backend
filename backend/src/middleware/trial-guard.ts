@@ -16,6 +16,9 @@ const ALLOWED_PATHS = [
   '/cadastro',             // Cadastro pages
   '/planos',               // Plans page
   '/api/webhooks/',        // Webhooks
+  '/health',               // Health check (after /api prefix strip)
+  '/system/health',         // System health check
+  '/system/metrics',       // Metrics
 ];
 
 function isAllowedPath(path: string): boolean {
