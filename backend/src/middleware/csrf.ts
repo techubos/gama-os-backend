@@ -85,9 +85,10 @@ export const validateCsrfToken = (
     }
 
     // Skip para rotas públicas (já tem sua própria validação)
-    // OBS: /api/auth/login NÃO é mais público — agora tem CSRF via Double-Submit Cookie
+    // OBS: /api/auth/login é PÚBLICO — não tem CSRF porque não há cookie de sessão ainda
     const publicPaths = [
         '/api/auth/register',
+        '/api/auth/login',
         '/api/auth/forgot-password',
         '/api/auth/reset-password', // Token já é a validação
         '/api/public/',

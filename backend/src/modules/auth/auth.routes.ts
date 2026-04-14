@@ -17,13 +17,12 @@ router.post(
     AuthController.register
 );
 
-// POST /auth/login — Login (com rate limit + CSRF protection)
-// CSRF: Agora protegido com Double-Submit Cookie Pattern
+// POST /auth/login — Login (com rate limit)
+// CSRF via global-rbac (já pula rotas públicas automaticamente)
 router.post(
     '/login',
     loginRateLimit,
     validateBody(loginSchema),
-    validateCsrfToken,
     AuthController.login
 );
 
