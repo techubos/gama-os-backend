@@ -100,38 +100,27 @@ export class AuthController {
                 riskLevel: 'LOW',
             });
 
-            res.cookie('accessToken', result.tokens.accessToken, {
-                httpOnly: true,
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite(),
-                path: '/',
-                maxAge: 15 * 60 * 1000, // 15m
-            });
-
+            // Refresh token cookie (httpOnly)
             res.cookie('refreshToken', result.tokens.refreshToken, {
                 httpOnly: true,
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite(),
+                secure: process.env.NODE_ENV === 'production',
+                sameSite: 'lax',
                 path: '/',
                 maxAge: 7 * 24 * 60 * 60 * 1000, // 7d
             });
 
-            // CSRF token - não httpOnly para JS poder ler e enviar no header
+            // CSRF token cookie (JS-readable)
             const csrfToken = crypto.randomBytes(32).toString('hex');
             res.cookie('csrf_token', csrfToken, {
-                httpOnly: false, // JS precisa ler para enviar no header
+                httpOnly: false,
                 secure: process.env.NODE_ENV === 'production',
-                sameSite: 'strict',
+                sameSite: 'lax',
                 maxAge: 24 * 60 * 60 * 1000, // 24h
             });
 
             res.json({
                 success: true,
-                items: {
-                    user: result.user,
-                    store: result.store,
-                    // Tokens são transmitidos via cookies httpOnly — NÃO expondo no body
-                },
+                items: { user: result.user, store: result.store },
             });
         } catch (error) {
             next(error);
@@ -144,41 +133,20 @@ export class AuthController {
      */
     static async refresh(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            // refreshToken vem APENAS do cookie httpOnly
-            const refreshToken = req.cookies?.refreshToken;
-
+            const refreshToken = req.cookies.refreshToken;
             if (!refreshToken) {
                 res.status(401).json({
                     success: false,
-                    error: { code: 'UNAUTHORIZED', message: 'Refresh token not found' },
+                    error: { code: 'UNAUTHORIZED', message: 'No refresh token' },
                 });
                 return;
             }
 
             const result = await AuthService.refresh(refreshToken);
 
-            res.cookie('accessToken', result.tokens.accessToken, {
-                httpOnly: true,
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite(),
-                path: '/',
-                maxAge: 15 * 60 * 1000, // 15m
-            });
-
-            res.cookie('refreshToken', result.tokens.refreshToken, {
-                httpOnly: true,
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite(),
-                path: '/',
-                maxAge: 7 * 24 * 60 * 60 * 1000, // 7d
-            });
-
             res.json({
                 success: true,
-                items: {
-                    user: result.user,
-                    store: result.store,
-                },
+                items: { accessToken: result.accessToken },
             });
         } catch (error) {
             next(error);
@@ -188,134 +156,19 @@ export class AuthController {
     /**
      * POST /auth/logout
      * NÃO exige authenticate — funciona mesmo com token expirado
-     * CORRIGIDO: Sempre revoga refresh token por hash + extrai jti do refresh para revoke no Redis
-     * AUDIT: Sempre loga se possível (mesmo com tokens expirados)
      */
     static async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const accessToken = req.cookies?.accessToken;
-            const refreshToken = req.cookies?.refreshToken;
-
-            // Extrair jti do access token (pode estar expirado)
-            // Fazemos verify pois o jti está no payload (não depende de expiração)
-            let accessJti: string | undefined;
-            let userId: string | undefined;
-            let storeId: string | undefined;
-
-            if (accessToken) {
-                try {
-                    const jwt = await import('jsonwebtoken');
-                    const payload = jwt.default.verify(accessToken, env.JWT_SECRET) as any;
-                    accessJti = payload.jti;
-                    userId = payload.sub;
-                    storeId = payload.storeId;
-                } catch {
-                    // Access token expirado ou inválido — tentaremos extrair do refresh
-                }
-            }
-
-            // Revogar refresh token E extrair jti do refresh para garantir revoke no Redis
+            const refreshToken = req.cookies.refreshToken;
             if (refreshToken) {
-                const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-
-                // Tentar extrair jti do refresh token (mesmo se access expirou)
-                // O jti é apenas base64 encoded, não depende de verificação de assinatura
-                try {
-                    const refreshParts = refreshToken.split('.');
-                    if (refreshParts.length >= 2) {
-                        const refreshPayload = JSON.parse(Buffer.from(refreshParts[1], 'base64').toString());
-                        // Usar jti do refresh para revoke no Redis
-                        if (refreshPayload.jti) {
-                            await redis.setex(`revoked:${refreshPayload.jti}`, 15 * 60, '1');
-                        }
-                    }
-                } catch {
-                    // Se falhar extrair, usamos o accessJti se existir
-                    if (accessJti) {
-                        await redis.setex(`revoked:${accessJti}`, 15 * 60, '1');
-                    }
-                }
-
-                // Sempre revogar refresh token no banco (funciona mesmo sem jti)
-                await prisma.refreshToken.updateMany({
-                    where: { tokenHash },
-                    data: { isRevoked: true },
-                });
+                await AuthService.logout(refreshToken);
             }
 
-            // Também revoke access token no Redis se tivermos o jti
-            if (accessJti) {
-                await redis.setex(`revoked:${accessJti}`, 15 * 60, '1');
-            }
+            res.clearCookie('refreshToken', { path: '/' });
+            res.clearCookie('csrf_token', { path: '/' });
 
-            // Audit log — tentar extrair user info mesmo de tokens expirados
-            if (!userId && refreshToken) {
-                try {
-                    const refreshParts = refreshToken.split('.');
-                    if (refreshParts.length >= 2) {
-                        const refreshPayload = JSON.parse(Buffer.from(refreshParts[1], 'base64').toString());
-                        userId = refreshPayload.sub;
-                        storeId = refreshPayload.storeId;
-                    }
-                } catch {
-                    // Não foi possível extrair
-                }
-            }
-
-            if (userId) {
-                await AuditService.log({
-                    storeId: storeId || 'unknown',
-                    userId,
-                    action: 'USER_LOGOUT',
-                    module: 'auth',
-                    recordId: userId,
-                    recordType: 'User',
-                    ipAddress: req.ip,
-                    userAgent: req.get('user-agent'),
-                    riskLevel: 'LOW',
-                });
-            }
-
-            // SEMPRE limpar cookies
-            res.clearCookie('accessToken', {
-                path: '/',
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite()
-            });
-            res.clearCookie('refreshToken', {
-                path: '/',
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite()
-            });
-            // Limpar CSRF token no logout
-            res.clearCookie('csrf_token', {
-                path: '/',
-                httpOnly: false,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'strict'
-            });
-
-            res.json({
-                success: true,
-                items: { message: 'Logged out successfully' },
-            });
+            res.json({ success: true });
         } catch (error) {
-            res.clearCookie('accessToken', {
-                path: '/',
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite()
-            });
-            res.clearCookie('refreshToken', {
-                path: '/',
-                secure: getCookieSecureFlag(),
-                sameSite: getCookieSameSite()
-            });
-            res.clearCookie('csrf_token', {
-                path: '/',
-                httpOnly: false,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'strict'
-            });
             next(error);
         }
     }
@@ -331,6 +184,57 @@ export class AuthController {
             res.json({
                 success: true,
                 items: user,
+            });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    /**
+     * GET /auth/stores — Lista lojas do usuário
+     */
+    static async getStores(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const authReq = req as AuthenticatedRequest;
+            const stores = await AuthService.getUserStores(authReq.user.sub);
+            res.json({ success: true, items: stores });
+        } catch (error) {
+            next(error);
+        }
+    }
+
+    /**
+     * POST /auth/switch-store — Trocar loja ativa
+     */
+    static async switchStore(req: Request, res: Response, next: NextFunction): Promise<void> {
+        try {
+            const authReq = req as AuthenticatedRequest;
+            const { storeId } = req.body;
+            const oldRefreshToken = req.cookies.refreshToken;
+
+            const result = await AuthService.switchStore(authReq.user.sub, storeId, oldRefreshToken);
+
+            // New refresh token cookie
+            res.cookie('refreshToken', result.tokens.refreshToken, {
+                httpOnly: true,
+                secure: process.env.NODE_ENV === 'production',
+                sameSite: 'lax',
+                path: '/',
+                maxAge: 7 * 24 * 60 * 60 * 1000,
+            });
+
+            // New CSRF token cookie
+            const csrfToken = crypto.randomBytes(32).toString('hex');
+            res.cookie('csrf_token', csrfToken, {
+                httpOnly: false,
+                secure: process.env.NODE_ENV === 'production',
+                sameSite: 'lax',
+                maxAge: 24 * 60 * 60 * 1000,
+            });
+
+            res.json({
+                success: true,
+                items: { user: result.user, store: result.store },
             });
         } catch (error) {
             next(error);

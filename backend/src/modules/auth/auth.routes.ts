@@ -6,7 +6,7 @@ import { injectTenant } from '../../middleware/tenant.js';
 import { validateBody } from '../../middleware/validate.js';
 import { loginRateLimit, authLimiter, refreshLimiter, publicLimiter } from '../../middleware/rate-limit.js';
 import { validateCsrfToken } from '../../middleware/csrf.js';
-import { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema } from './auth.schemas.js';
+import { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema, switchStoreSchema } from './auth.schemas.js';
 
 const router = Router();
 
@@ -50,6 +50,23 @@ router.get(
     authenticate,
     injectTenant,
     AuthController.me
+);
+
+// GET /auth/stores — Lista lojas do usuário
+router.get(
+    '/stores',
+    authenticate,
+    injectTenant,
+    AuthController.getStores
+);
+
+// POST /auth/switch-store — Trocar loja ativa
+router.post(
+    '/switch-store',
+    authenticate,
+    injectTenant,
+    validateBody(switchStoreSchema),
+    AuthController.switchStore
 );
 
 // ============================================

@@ -121,3 +121,8 @@ export type LoginInput = z.infer<typeof loginSchema>;
 export type RefreshInput = z.infer<typeof refreshSchema>;
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
+export type SwitchStoreInput = z.infer<typeof switchStoreSchema>;
+
+export const switchStoreSchema = z.object({
+    storeId: z.string().min(1, 'Store ID is required'),
+});
