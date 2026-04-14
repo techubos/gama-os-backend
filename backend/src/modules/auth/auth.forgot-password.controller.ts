@@ -28,9 +28,7 @@ export class ForgotPasswordController {
       // Sempre retorna sucesso — não revela se email existe
       res.json({
         success: true,
-        data: {
-          message: 'If an account with that email exists, we have sent a password reset link.'
-        },
+        message: 'Se o email existir, um link de recuperação foi enviado.',
       });
     } catch (error) {
       next(error);
