@@ -109,8 +109,8 @@ export class AuthController {
             // Refresh token cookie (httpOnly)
             res.cookie('refreshToken', result.tokens.refreshToken, {
                 httpOnly: true,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'lax',
+                secure: getCookieSecureFlag(),
+                sameSite: getCookieSameSite(),
                 path: '/',
                 maxAge: 7 * 24 * 60 * 60 * 1000, // 7d
             });
@@ -119,8 +119,8 @@ export class AuthController {
             const csrfToken = crypto.randomBytes(32).toString('hex');
             res.cookie('csrf_token', csrfToken, {
                 httpOnly: false,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'lax',
+                secure: getCookieSecureFlag(),
+                sameSite: getCookieSameSite(),
                 maxAge: 24 * 60 * 60 * 1000, // 24h
             });
 
@@ -223,8 +223,8 @@ export class AuthController {
             // New refresh token cookie
             res.cookie('refreshToken', result.tokens.refreshToken, {
                 httpOnly: true,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'lax',
+                secure: getCookieSecureFlag(),
+                sameSite: getCookieSameSite(),
                 path: '/',
                 maxAge: 7 * 24 * 60 * 60 * 1000,
             });
@@ -233,8 +233,8 @@ export class AuthController {
             const csrfToken = crypto.randomBytes(32).toString('hex');
             res.cookie('csrf_token', csrfToken, {
                 httpOnly: false,
-                secure: process.env.NODE_ENV === 'production',
-                sameSite: 'lax',
+                secure: getCookieSecureFlag(),
+                sameSite: getCookieSameSite(),
                 maxAge: 24 * 60 * 60 * 1000,
             });
 
@@ -258,7 +258,7 @@ export class AuthController {
 
             res.cookie('csrf_token', csrfToken, {
                 httpOnly: false, // JS precisa ler para enviar no header
-                secure: process.env.NODE_ENV === 'production',
+                secure: getCookieSecureFlag(),
                 sameSite: 'strict', // strict para máxima proteção CSRF no login
                 maxAge: 24 * 60 * 60 * 1000, // 24h
                 path: '/',
