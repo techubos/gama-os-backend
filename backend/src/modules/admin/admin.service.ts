@@ -1,5 +1,4 @@
-import { unsafePrisma, prisma } from '../../config/database.js';
-import { Prisma } from '@prisma/client';
+import { unsafePrisma, prisma, Prisma } from '../../config/database.js';
 import { logger } from '../../config/logger.js';
 import { TrialStatus } from '../../types/trial.js';
 import { AppError } from '../../utils/errors.js';
@@ -159,80 +158,53 @@ export class AdminService {
     // Get raw connection for $queryRaw
     const rawPrisma = (unsafePrisma as any)._prisma;
 
-    // Build SQL query with joins for store data
-    let sqlWhere = 'WHERE 1=1';
-    const params: any[] = [];
-
-    if (filters.status) {
-      params.push(filters.status);
-      sqlWhere += ` AND tl."trialStatus" = $${params.length}`;
-    }
-    if (filters.businessType) {
-      params.push(filters.businessType);
-      sqlWhere += ` AND tl."businessType" = $${params.length}`;
-    }
-    if (filters.state) {
-      params.push(filters.state);
-      sqlWhere += ` AND tl."state" = $${params.length}`;
-    }
-    if (filters.channel) {
-      params.push(filters.channel);
-      sqlWhere += ` AND tl."howFound" = $${params.length}`;
-    }
-    if (filters.coupon) {
-      params.push(filters.coupon);
-      sqlWhere += ` AND tl."couponCode" = $${params.length}`;
-    }
-    if (filters.dateFrom) {
-      params.push(new Date(filters.dateFrom));
-      sqlWhere += ` AND tl."createdAt" >= $${params.length}`;
-    }
-    if (filters.dateTo) {
-      params.push(new Date(filters.dateTo));
-      sqlWhere += ` AND tl."createdAt" <= $${params.length}`;
-    }
-
-    // Validate and sanitize pagination params to prevent SQL injection
+    // Validate and sanitize pagination params
     const safeLimit = Math.max(1, Math.min(Number(limit) || 20, 1000));
     const safeOffset = Math.max(0, Number(skip) || 0);
 
-    // Count query
-    const countSql = `SELECT COUNT(*) as total FROM "TrialLead" tl ${sqlWhere}`;
-    const countResult = await rawPrisma.$queryRawUnsafe(countSql, ...params);
-    const total = parseInt(countResult[0]?.total || '0');
+    // Count query — Prisma.sql prevents SQL injection (replaces $queryRawUnsafe)
+    const countResult = await rawPrisma.$queryRaw<[{ total: bigint }]>`SELECT COUNT(*) as total FROM "TrialLead" tl WHERE 1=1
+      ${filters.status ? Prisma.sql`AND tl."trialStatus" = ${filters.status}` : Prisma.sql``}
+      ${filters.businessType ? Prisma.sql`AND tl."businessType" = ${filters.businessType}` : Prisma.sql``}
+      ${filters.state ? Prisma.sql`AND tl."state" = ${filters.state}` : Prisma.sql``}
+      ${filters.channel ? Prisma.sql`AND tl."howFound" = ${filters.channel}` : Prisma.sql``}
+      ${filters.coupon ? Prisma.sql`AND tl."couponCode" = ${filters.coupon}` : Prisma.sql``}
+      ${filters.dateFrom ? Prisma.sql`AND tl."createdAt" >= ${new Date(filters.dateFrom)}` : Prisma.sql``}
+      ${filters.dateTo ? Prisma.sql`AND tl."createdAt" <= ${new Date(filters.dateTo)}` : Prisma.sql``}`;
+    const total = Number(countResult[0]?.total || 0n);
 
-    // Data query with store info and owner last login
-    // LIMIT/OFFSET são template literals (inteiros sanitizados com Math.max/min) — seguros
-    // Filtros WHERE usam parâmetros ($1, $2...) — seguros contra SQL injection
-    const dataSql = `
-      SELECT
-        tl.id,
-        tl.name,
-        tl.whatsapp,
-        tl.email,
-        tl."storeName",
-        tl."businessType",
-        tl.city,
-        tl.state,
-        tl."howFound",
-        tl."couponCode",
-        tl."trialStatus",
-        tl."trialEndsAt",
-        tl."onboardingCompleted",
-        tl."isVip",
-        tl."createdAt",
-        s."planType",
-        ou."lastLoginAt"
-      FROM "TrialLead" tl
-      LEFT JOIN "Store" s ON s.id = tl."storeId"
-      LEFT JOIN "User" ou ON ou."storeId" = tl."storeId" AND ou.role = 'OWNER'
-      ${sqlWhere}
-      ORDER BY tl."createdAt" DESC
-      LIMIT ${safeLimit} OFFSET ${safeOffset}
-    `;
-
-    // Filtros WHERE são parâmetros, LIMIT/OFFSET são template literals (inteiros puros)
-    const leads = await rawPrisma.$queryRawUnsafe(dataSql, ...params);
+    // Data query with store info and owner last login — Prisma.sql safe tagged template
+    const leads = await rawPrisma.$queryRaw<any[]>`SELECT
+      tl.id,
+      tl.name,
+      tl.whatsapp,
+      tl.email,
+      tl."storeName",
+      tl."businessType",
+      tl.city,
+      tl.state,
+      tl."howFound",
+      tl."couponCode",
+      tl."trialStatus",
+      tl."trialEndsAt",
+      tl."onboardingCompleted",
+      tl."isVip",
+      tl."createdAt",
+      s."planType",
+      ou."lastLoginAt"
+    FROM "TrialLead" tl
+    LEFT JOIN "Store" s ON s.id = tl."storeId"
+    LEFT JOIN "User" ou ON ou."storeId" = tl."storeId" AND ou.role = 'OWNER'
+    WHERE 1=1
+      ${filters.status ? Prisma.sql`AND tl."trialStatus" = ${filters.status}` : Prisma.sql``}
+      ${filters.businessType ? Prisma.sql`AND tl."businessType" = ${filters.businessType}` : Prisma.sql``}
+      ${filters.state ? Prisma.sql`AND tl."state" = ${filters.state}` : Prisma.sql``}
+      ${filters.channel ? Prisma.sql`AND tl."howFound" = ${filters.channel}` : Prisma.sql``}
+      ${filters.coupon ? Prisma.sql`AND tl."couponCode" = ${filters.coupon}` : Prisma.sql``}
+      ${filters.dateFrom ? Prisma.sql`AND tl."createdAt" >= ${new Date(filters.dateFrom)}` : Prisma.sql``}
+      ${filters.dateTo ? Prisma.sql`AND tl."createdAt" <= ${new Date(filters.dateTo)}` : Prisma.sql``}
+    ORDER BY tl."createdAt" DESC
+    LIMIT ${safeLimit} OFFSET ${safeOffset}`;
 
     const data: LeadListItem[] = (leads as any[]).map((lead: any) => {
       const now = new Date();
@@ -275,18 +247,14 @@ export class AdminService {
   static async getLeadById(id: string): Promise<LeadDetail> {
     const rawPrisma = (unsafePrisma as any)._prisma;
 
-    const sql = `
-      SELECT
-        tl.*,
-        s."planType",
-        ou."lastLoginAt"
-      FROM "TrialLead" tl
-      LEFT JOIN "Store" s ON s.id = tl."storeId"
-      LEFT JOIN "User" ou ON ou."storeId" = tl."storeId" AND ou.role = 'OWNER'
-      WHERE tl.id = $1
-    `;
-
-    const leads = await rawPrisma.$queryRawUnsafe(sql, id);
+    const leads = await rawPrisma.$queryRaw<any[]>`SELECT
+      tl.*,
+      s."planType",
+      ou."lastLoginAt"
+    FROM "TrialLead" tl
+    LEFT JOIN "Store" s ON s.id = tl."storeId"
+    LEFT JOIN "User" ou ON ou."storeId" = tl."storeId" AND ou.role = 'OWNER'
+    WHERE tl.id = ${id}`;
 
     if (!leads || leads.length === 0) {
       throw new AppError('Lead não encontrado', 404, 'NOT_FOUND');
@@ -621,12 +589,8 @@ export class AdminService {
       ? Math.round((conversoes30Dias / trials30Dias) * 100)
       : 0;
 
-    // MRR - usar raw query para aggregate
-    const mrrResult = await rawPrisma.$queryRawUnsafe(`
-      SELECT COALESCE(SUM(amount), 0) as total
-      FROM "Subscription"
-      WHERE status = 'ACTIVE' AND amount > 0
-    `) as [{ total: number }];
+    // MRR - usar raw query para aggregate (Prisma.sql safe tagged template)
+    const mrrResult = await rawPrisma.$queryRaw<[{ total: number }]>`SELECT COALESCE(SUM(amount), 0) as total FROM "Subscription" WHERE status = 'ACTIVE' AND amount > 0`;
     const mrri = (mrrResult[0]?.total || 0) / 100;
 
     // Churn do mês
@@ -650,21 +614,15 @@ export class AdminService {
     // Conversões por mês (últimos 12 meses) - usando GROUP BY no banco
     // Evita carregar milhares de registros em memória para grouping no JS
     const twelveMonthsAgo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-    const conversoesPorMesSql = `
+    const monthlyRaw = await rawPrisma.$queryRaw<Array<{ month: string; trials: bigint; conversoes: bigint }>>`
       SELECT
         TO_CHAR(DATE_TRUNC('month', created_at), 'YYYY-MM') as month,
         COUNT(*) as trials,
         COUNT(*) FILTER (WHERE trial_status = 'CONVERTED') as conversoes
       FROM "TrialLead"
-      WHERE created_at >= $1
+      WHERE created_at >= ${twelveMonthsAgo}
       GROUP BY DATE_TRUNC('month', created_at)
-      ORDER BY month
-    `;
-    const monthlyRaw = await rawPrisma.$queryRawUnsafe(conversoesPorMesSql, twelveMonthsAgo) as Array<{
-      month: string;
-      trials: bigint;
-      conversoes: bigint;
-    }>;
+      ORDER BY month`;
 
     // Fill in missing months with zeros
     const monthlyData: Record<string, { trials: number; conversoes: number }> = {};
