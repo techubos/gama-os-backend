@@ -85,7 +85,12 @@ export async function getRefreshToken(tokenHash: string): Promise<{
 } | null> {
     const data = await redis.get(`refresh:${tokenHash}`);
     if (!data) return null;
-    return JSON.parse(data);
+    try {
+        return JSON.parse(data);
+    } catch {
+        logger.error('Failed to parse refresh token data from Redis', { tokenHash });
+        return null;
+    }
 }
 
 export async function revokeRefreshToken(tokenHash: string): Promise<void> {

@@ -17,18 +17,19 @@ export class LGPDService {
 
         if (!user) throw new NotFoundError('User not found');
 
+        // Use count() instead of findMany() to avoid OOM with large datasets
         const [
-            sales,
-            serviceOrders,
-            clients,
-            transactions,
-            products,
+            totalSales,
+            totalServiceOrders,
+            totalClients,
+            totalTransactions,
+            totalProducts,
         ] = await Promise.all([
-            prisma.sale.findMany({ where: { storeId: user.storeId } }),
-            prisma.serviceOrder.findMany({ where: { storeId: user.storeId } }),
-            prisma.client.findMany({ where: { storeId: user.storeId } }),
-            prisma.financialTransaction.findMany({ where: { storeId: user.storeId } }),
-            prisma.product.findMany({ where: { storeId: user.storeId } }),
+            prisma.sale.count({ where: { storeId: user.storeId } }),
+            prisma.serviceOrder.count({ where: { storeId: user.storeId } }),
+            prisma.client.count({ where: { storeId: user.storeId } }),
+            prisma.financialTransaction.count({ where: { storeId: user.storeId } }),
+            prisma.product.count({ where: { storeId: user.storeId } }),
         ]);
 
         return {
@@ -48,11 +49,11 @@ export class LGPDService {
             } : null,
             consents: user.consentLogs,
             dataSummary: {
-                totalSales: sales.length,
-                totalServiceOrders: serviceOrders.length,
-                totalClients: clients.length,
-                totalTransactions: transactions.length,
-                totalProducts: products.length,
+                totalSales,
+                totalServiceOrders,
+                totalClients,
+                totalTransactions,
+                totalProducts,
             },
         };
     }
@@ -61,8 +62,15 @@ export class LGPDService {
      * Deleta todos os dados do usuário (LGPD Art. 17)
      */
     static async deleteUserData(userId: string) {
-        await prisma.user.update({
+        // Get user's storeId first for proper tenant isolation
+        const user = await prisma.user.findUnique({
             where: { id: userId },
+            select: { storeId: true },
+        });
+        if (!user) throw new NotFoundError('User not found');
+
+        await prisma.user.update({
+            where: { id: userId, storeId: user.storeId }, // Belt-and-suspenders: add storeId filter
             data: {
                 deletedAt: new Date(),
                 email: `deleted_${userId}@deleted`,

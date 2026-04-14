@@ -82,10 +82,10 @@ router.get('/csrf-token', AuthController.getCsrfToken);
 // ============================================
 
 // POST /auth/forgot-password — Solicita email de reset
-// Rate limited para prevenir abuse (10/min per IP)
+// Rate limited para prevenir abuse (fail-closed: bloqueia se Redis fora)
 router.post(
     '/forgot-password',
-    authLimiter,
+    loginRateLimit, // fail-closed (bloqueia se Redis fora)
     validateBody(forgotPasswordSchema),
     ForgotPasswordController.requestReset
 );
@@ -98,10 +98,10 @@ router.get(
 );
 
 // POST /auth/reset-password — Reseta senha com token válido
-// Rate limited para prevenir brute force do token
+// Rate limited para prevenir brute force do token (fail-closed)
 router.post(
     '/reset-password',
-    authLimiter,
+    loginRateLimit, // fail-closed (bloqueia se Redis fora)
     validateBody(resetPasswordSchema),
     ForgotPasswordController.resetPassword
 );
