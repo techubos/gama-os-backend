@@ -61,3 +61,33 @@ redis.on('error', (err) => {
 redis.on('close', () => {
     logger.warn('Redis primary connection closed');
 });
+
+// ─── Refresh Token Redis Operations ──────────────────────────────────────────
+
+export async function setRefreshToken(tokenHash: string, data: {
+    userId: string;
+    storeId: string;
+    createdAt: Date;
+    lastUsedAt: Date;
+    revoked: boolean;
+    expiresAt: Date;
+}, ttlSeconds: number): Promise<void> {
+    await redis.set(`refresh:${tokenHash}`, JSON.stringify(data), 'EX', ttlSeconds);
+}
+
+export async function getRefreshToken(tokenHash: string): Promise<{
+    userId: string;
+    storeId: string;
+    createdAt: Date;
+    lastUsedAt: Date;
+    revoked: boolean;
+    expiresAt: Date;
+} | null> {
+    const data = await redis.get(`refresh:${tokenHash}`);
+    if (!data) return null;
+    return JSON.parse(data);
+}
+
+export async function revokeRefreshToken(tokenHash: string): Promise<void> {
+    await redis.set(`refresh:${tokenHash}`, JSON.stringify({ revoked: true }), 'EX', 604800);
+}

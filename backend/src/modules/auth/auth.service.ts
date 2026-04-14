@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { prisma } from '../../config/database.js';
 import { unsafePrisma } from '../../config/database.js';
-import { redis } from '../../config/redis.js';
+import { setRefreshToken, getRefreshToken, revokeRefreshToken } from '../../config/redis.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import {
@@ -9,15 +9,13 @@ import {
     ConflictError,
     NotFoundError,
     AppError,
+    ForbiddenError,
 } from '../../utils/errors.js';
 import { ROLE_PERMISSIONS } from '../../config/permissions.js';
 import { JWTPayload } from '../../types/index.js';
 import { RegisterInput, LoginInput } from './auth.schemas.js';
 import { SecurityAuditService } from '../../services/security-audit.service.js';
 
-/**
- * Converte string de duração (ex: '15m', '7d') para segundos.
- */
 function parseDuration(duration: string): number {
     const match = duration.match(/^(\d+)([smhd])$/);
     if (!match) return 900; // default 15 min
@@ -282,162 +280,71 @@ export class AuthService {
     }
 
     /**
-     * Rotação de refresh token.
-     * Cada uso gera novo refresh token e invalida o anterior.
-     * ⚠️ SECURITY: Janela de graça de 50ms para evitar logout em race conditions multi-aba.
-     * Reduzida de 100ms para 50ms após auditoria forense (2026-04-07).
+     * Simple refresh token rotation.
+     * Validates token in Redis, issues new access token, updates lastUsedAt.
      */
     static async refresh(refreshToken: string) {
         const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
-        // SECURITY: Verify JWT FIRST before using any fields from it
-        // Do NOT parse payload from unverified JWT (prevents grace window poisoning)
+        // Verify JWT first
         let payload: JWTPayload;
         const jwt = await import('jsonwebtoken');
         try {
             payload = jwt.default.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
         } catch (err: any) {
-            logger.warn('Refresh failure: JWT verification failed', { error: err.message });
             throw new UnauthorizedError('Invalid refresh token');
         }
 
-        // --- JANELA DE GRAÇA (Grace Window) ---
-        // Se este token já foi usado nos últimos 500ms, devolvemos os mesmos tokens
-        // A chave inclui jti para evitar que tokens diferentes (mesmo com mesmo hash) usem a mesma janela
-        const gracePayload = await redis.get(`grace:${tokenHash}:${payload.jti}`);
-        if (gracePayload) {
-            logger.info('Refresh race detected - serving from grace window', { tokenHash });
-            return JSON.parse(gracePayload);
+        // Check Redis
+        const tokenData = await getRefreshToken(tokenHash);
+        if (!tokenData) {
+            throw new UnauthorizedError('Refresh token expired or revoked');
+        }
+        if (tokenData.revoked) {
+            throw new UnauthorizedError('Refresh token has been revoked');
         }
 
-        // --- LOCK DE CONCORRÊNCIA (Race Condition Protection) ---
-        const lockKey = `lock:refresh:${tokenHash}`;
-        const acquired = await redis.set(lockKey, 'processing', 'EX', 5, 'NX');
-
-        if (!acquired) {
-            // Outra request está processando. Aguardamos um pouco e tentamos a grace window novamente.
-            await new Promise(resolve => setTimeout(resolve, 500));
-            const retryGrace = await redis.get(`grace:${tokenHash}:${payload.jti}`);
-            if (retryGrace) {
-                logger.info('Refresh race recovered via lock wait', { tokenHash });
-                return JSON.parse(retryGrace);
-            }
+        // Check expiration
+        const now = Date.now() / 1000;
+        if (payload.exp && payload.exp < now) {
+            throw new UnauthorizedError('Refresh token expired');
         }
 
-        // Verificar se o token existe no banco
-        // ⚠️ unsafePrisma: Refresh token é cross-tenant por natureza (encontrado via hash)
-        // ⚠️ AUDIT: Esta operação é logada para monitorar acessos cross-tenant
-        logger.security('⚠️ UNSAFE_PRISMA: refreshToken lookup (cross-tenant)', {
-            operation: 'findUnique',
-            model: 'RefreshToken',
-            reason: 'cross-tenant token lookup',
-            userId: payload.sub,
-            storeId: payload.storeId,
-        });
-        const storedToken = await unsafePrisma.refreshToken.findUnique({
-            where: { tokenHash },
-        });
-
-        if (!storedToken || storedToken.isRevoked) {
-            // Se o token foi revogado e NÃO está no Redis (grace), pode ser replay attack
-            if (storedToken?.isRevoked) {
-                logger.warn('Potential token replay attack detected - outside grace window', {
-                    userId: payload.sub,
-                    storeId: payload.storeId,
-                    tokenHash
-                });
-                await SecurityAuditService.logTokenReplayAttack({
-                    tokenHash,
-                    userId: payload.sub,
-                    storeId: payload.storeId,
-                });
-                await unsafePrisma.refreshToken.updateMany({
-                    where: { userId: payload.sub, storeId: payload.storeId, tokenHash }, // SECURITY: revoke only the specific token, not ALL tokens
-                    data: { isRevoked: true },
-                });
-            }
-            throw new UnauthorizedError('Invalid refresh token');
-        }
-
-        // Revogar token atual (rotação)
-        await unsafePrisma.refreshToken.update({
-            where: { id: storedToken.id },
-            data: { isRevoked: true },
-        });
-
-        // SECURITY: Adicionar TTL no Redis para expirar imediatamente após grace window
-        // O grace window (500ms) permite requisições simultâneas usarem o mesmo token
-        // Após isso, o token revogado expira do Redis (1min) para não ficar para sempre
-        if (payload.jti) {
-            await redis.setex(`revoked:${payload.jti}`, 60, '1');
-        }
-
-        // Buscar user para dados atualizados
-        const user = await prisma.user.findUnique({
-            where: { id: payload.sub, storeId: payload.storeId },
-            include: { store: true },
-        });
-
-        if (!user || !user.isActive || !user.store.isActive) {
-            throw new UnauthorizedError('Account is disabled');
-        }
-
-        // Gerar novos tokens
-        const permissions = user.permissions as string[];
-        const tokens = await this.generateTokens(
-            user.id,
-            user.storeId,
-            user.role,
-            permissions
+        // Generate new access token (no rotation - same refresh token)
+        const newAccessToken = jwt.default.sign(
+            {
+                sub: payload.sub,
+                storeId: tokenData.storeId,
+                role: payload.role,
+                permissions: payload.permissions || [],
+                jti: crypto.randomBytes(16).toString('hex'),
+            },
+            env.JWT_SECRET,
+            { expiresIn: parseDuration(env.JWT_ACCESS_EXPIRY) }
         );
 
-        const response = {
-            user: {
-                id: user.id,
-                name: user.name,
-                email: user.email,
-                role: user.role,
-            },
-            store: {
-                id: user.store.id,
-                name: user.store.name,
-                slug: user.store.slug,
-            },
-            tokens,
-        };
+        // Update lastUsedAt in Redis
+        await setRefreshToken(tokenHash, {
+            ...tokenData,
+            lastUsedAt: new Date(),
+        }, 604800);
 
-        // ⚠️ SECURITY: Grace window de 500ms para cobrir requisições simultâneas (múltiplas abas)
-        // 50ms era muito curto — requests simultâneos podiam falhar por race condition
-        // A chave inclui jti para que apenas o token original possa usar a janela de graça
-        // IMPORTANTE: Redis SETEX não suporta floats. Usar SET com PX para milissegundos.
-        await redis.set(`grace:${tokenHash}:${payload.jti}`, JSON.stringify(response), 'PX', 500);
-
-        logger.info('Refresh token rotated successfully', {
-            userId: payload.sub,
-            storeId: payload.storeId,
-        });
-
-        return response;
+        return { accessToken: newAccessToken };
     }
 
     /**
-     * Logout: revoga refresh token e marca access token JTI no Redis.
+     * Logout: revoga refresh token no Redis e marca no banco para consistência.
      */
-    static async logout(userId: string, storeId: string, accessTokenJti: string, refreshToken?: string) {
-        // Revogar access token no Redis (TTL até expirar)
-        await redis.setex(`revoked:${accessTokenJti}`, 15 * 60, '1'); // 15 min
+    static async logout(refreshToken: string) {
+        if (!refreshToken) return;
+        const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+        await revokeRefreshToken(tokenHash);
 
-        // Revogar refresh token se fornecido
-        if (refreshToken) {
-            const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-            // SECURITY: Incluir storeId para previnir logout cross-tenant
-            await unsafePrisma.refreshToken.updateMany({
-                where: { tokenHash, userId, storeId },
-                data: { isRevoked: true },
-            });
-        }
-
-        logger.info('User logged out', { userId });
+        // Also mark in DB for consistency
+        await prisma.refreshToken.updateMany({
+            where: { tokenHash, isRevoked: false },
+            data: { isRevoked: true },
+        });
     }
 
     /**
@@ -473,8 +380,69 @@ export class AuthService {
     }
 
     /**
+     * Switch active store for the authenticated user.
+     */
+    static async switchStore(userId: string, newStoreId: string, oldRefreshToken?: string) {
+        // Validate user has access to new store
+        const userStore = await prisma.userStore.findFirst({
+            where: { userId, storeId: newStoreId },
+            include: { store: true, user: true },
+        });
+
+        if (!userStore) {
+            throw new ForbiddenError('Access denied to this store');
+        }
+
+        // Revoke old token
+        if (oldRefreshToken) {
+            await this.logout(oldRefreshToken);
+        }
+
+        // Generate new tokens
+        const permissions = userStore.user.permissions as string[];
+        const tokens = await this.generateTokens(
+            userId,
+            newStoreId,
+            userStore.user.role,
+            permissions
+        );
+
+        return {
+            user: {
+                id: userStore.user.id,
+                name: userStore.user.name,
+                email: userStore.user.email,
+                role: userStore.user.role,
+            },
+            store: {
+                id: userStore.store.id,
+                name: userStore.store.name,
+                slug: userStore.store.slug,
+            },
+            tokens,
+        };
+    }
+
+    /**
+     * Returns all stores accessible to the user.
+     */
+    static async getUserStores(userId: string) {
+        const userStores = await prisma.userStore.findMany({
+            where: { userId },
+            include: { store: true },
+        });
+
+        return userStores.map((us: { store: { id: string; name: string; slug: string; plan: string | null } }) => ({
+            id: us.store.id,
+            name: us.store.name,
+            slug: us.store.slug,
+            plan: us.store.plan,
+        }));
+    }
+
+    /**
      * Gera par de access token + refresh token.
-     * Refresh token é armazenado como hash no banco.
+     * Refresh token é armazenado no Redis (não no banco).
      */
     private static async generateTokens(
         userId: string,
@@ -482,50 +450,35 @@ export class AuthService {
         role: string,
         permissions: string[]
     ) {
-        const { v4: uuidv4 } = await import('uuid');
         const jwt = await import('jsonwebtoken');
-        const jti = uuidv4();
+        const jtiAccess = crypto.randomBytes(16).toString('hex');
+        const jtiRefresh = crypto.randomBytes(16).toString('hex');
 
-        // Access token (curta duração)
-        const accessOptions: any = { expiresIn: parseDuration(env.JWT_ACCESS_EXPIRY) };
         const accessToken = jwt.default.sign(
-            {
-                sub: userId,
-                storeId,
-                role,
-                permissions,
-                jti,
-            },
+            { sub: userId, storeId, role, permissions, jti: jtiAccess },
             env.JWT_SECRET,
-            accessOptions
+            { expiresIn: parseDuration(env.JWT_ACCESS_EXPIRY) }
         );
 
-        // Refresh token (longa duração)
-        const refreshJti = uuidv4();
-        const refreshOptions: any = { expiresIn: parseDuration(env.JWT_REFRESH_EXPIRY) };
         const refreshToken = jwt.default.sign(
-            {
-                sub: userId,
-                storeId,
-                jti: refreshJti,
-            },
+            { sub: userId, storeId, role, permissions, jti: jtiRefresh },
             env.JWT_REFRESH_SECRET,
-            refreshOptions
+            { expiresIn: parseDuration(env.JWT_REFRESH_EXPIRY) }
         );
 
-        // Armazenar refresh token hash no banco
+        // Armazenar refresh token no Redis
         const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + 7);
 
-        await prisma.refreshToken.create({
-            data: {
-                storeId,
-                userId,
-                tokenHash,
-                expiresAt,
-            },
-        });
+        await setRefreshToken(tokenHash, {
+            userId,
+            storeId,
+            createdAt: new Date(),
+            lastUsedAt: new Date(),
+            revoked: false,
+            expiresAt,
+        }, 604800); // 7 days in seconds
 
         return {
             accessToken,
