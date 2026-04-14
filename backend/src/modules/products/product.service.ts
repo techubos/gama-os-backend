@@ -483,32 +483,26 @@ export class ProductService {
         const includeOut = options?.includeOutOfStock ?? true;
         const includeLow = options?.includeLowStock ?? true;
 
-        // Usar $queryRaw para filtrar no banco (aproveita índices compostos storeId+stock)
+        // Usar $queryRawUnsafe para filtrar no banco (aproveita índices compostos storeId+stock)
         // Prisma não suporta comparação entre campos (stock <= minStock), então SQL puro
-        // FIX: Usar parameterized query com baseCondition + AND conditions
+        // FIX: Usar $queryRawUnsafe com string concat para WHERE clause
 
         const pageSize = 100;
 
-        // Use parameterized query - Prisma $queryRaw accepts parameters
-        const baseCondition = `"storeId" = '${storeId}'`;
-        let additionalConditions = '';
+        // Build WHERE clause - Prisma $queryRaw com tagged template literals trata ${} como parâmetros
+        // então usamos $queryRawUnsafe para concatenação direta de SQL que controlada
+        let sqlConditions = `"storeId" = '${storeId}'`;
         if (includeOut) {
-            additionalConditions += additionalConditions ? ' AND ' : '';
-            additionalConditions += '"stock" <= 0';
+            sqlConditions += ` AND "stock" <= 0`;
         }
         if (includeLow) {
-            additionalConditions += additionalConditions ? ' AND ' : '';
-            additionalConditions += '"stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0';
+            sqlConditions += ` AND "stock" > 0 AND "stock" <= "minStock" AND "minStock" > 0`;
         }
-        const whereClause = additionalConditions ? `${baseCondition} AND ${additionalConditions}` : baseCondition;
 
-        const critical = await prisma.$queryRaw<Array<{ id: string; name: string; sku: string | null; stock: number; minStock: number; category: string | null; costPrice: number; salePrice: number }>>`
-            SELECT id, name, sku, stock, "minStock", category, "costPrice", "salePrice"
-            FROM "Product"
-            WHERE ${whereClause}
-            ORDER BY "stock" ASC
-            LIMIT ${pageSize} OFFSET 0
-        `;
+        const criticalSql = `SELECT id, name, sku, stock, "minStock", category, "costPrice", "salePrice" FROM "Product" WHERE ${sqlConditions} ORDER BY "stock" ASC LIMIT ${pageSize} OFFSET 0`;
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const critical = await (prisma.$queryRawUnsafe as any)(criticalSql);
 
         // Contagens usam queries separadas (índices compostos)
         const [outOfStockCount, lowStockCount] = await Promise.all([
