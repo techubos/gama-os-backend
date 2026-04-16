@@ -63,7 +63,6 @@ model Store {
   quoteItems            QuoteItem[]            @relation("StoreToQuoteItem")
   quoteScenarios        QuoteScenario[]        @relation("StoreToQuoteScenario")
   quoteSequences        QuoteSequence?
-  refreshTokens         RefreshToken[]
   reportAlerts          ReportAlert[]
   sales                 Sale[]
   saleSequences         SaleSequence?
@@ -83,6 +82,11 @@ model Store {
   warranties            Warranty[]
   warrantyClaims        WarrantyClaim[]
   affiliateReferrals    AffiliateReferral[]
+  consentLogs           ConsentLog[]
+  coupons               Coupon[]
+  diagnosticResults     DiagnosticResult[]
+
+  @@index([slug])
 }
 
 model PrintConfig {
@@ -136,7 +140,6 @@ model User {
   devicePurchases        DevicePurchase[]
   goals                  Goal[]
   quotes                 Quote[]
-  refreshTokens          RefreshToken[]
   reportAlerts           ReportAlert[]
   sales                  Sale[]
   savedReports           SavedReport[]
@@ -155,21 +158,8 @@ model User {
 
   @@unique([email, storeId])
   @@index([storeId])
-}
-
-model RefreshToken {
-  id        String   @id @default(cuid())
-  userId    String
-  tokenHash String   @unique
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  isRevoked Boolean  @default(false)
-  storeId   String
-  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  @@index([userId])
-  @@index([storeId])
+  @@index([email])
+  @@index([role])
 }
 
 model PasswordResetToken {
@@ -187,15 +177,18 @@ model PasswordResetToken {
 
 model ConsentLog {
   id          String   @id @default(cuid())
+  storeId     String
   userId      String
-  consentType String   // TERMS_OF_USE | PRIVACY_POLICY | MARKETING
+  consentType String // TERMS_OF_USE | PRIVACY_POLICY | MARKETING
   grantedAt   DateTime @default(now())
   ipAddress   String?
   userAgent   String?
-  version     String   // versão dos termos aceitos
+  version     String // versão dos termos aceitos
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([storeId])
   @@map("consent_log")
 }
 
@@ -293,6 +286,7 @@ enum DiagnosticStatus {
 
 model DiagnosticResult {
   id             String           @id @default(cuid())
+  storeId        String
   serviceOrderId String           @unique
   token          String           @unique @default(uuid())
   status         DiagnosticStatus @default(PENDING)
@@ -304,66 +298,69 @@ model DiagnosticResult {
   updatedAt      DateTime         @updatedAt
   serviceOrder   ServiceOrder     @relation(fields: [serviceOrderId], references: [id], onDelete: Restrict)
   technician     User?            @relation(fields: [technicianId], references: [id], onDelete: SetNull)
+  store          Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@index([serviceOrderId])
   @@index([token])
+  @@index([storeId])
 }
 
 model ServiceOrder {
-  id                 String          @id @default(cuid())
-  storeId            String
-  clientId           String
-  technicianId       String?
-  osNumber           Int
-  status             OSStatus        @default(OPEN)
-  priority           OSPriority      @default(NORMAL)
-  deviceBrand        String?
-  deviceModel        String?
-  deviceImei         String?
-  deviceColor        String?
-  deviceStorage      String?
-  devicePassword     Boolean         @default(false)
-  deviceCondition    String?
-  reportedIssue      String?
-  diagnosis          String?
-  solution           String?
-  checklist          Json?           @default("[]")
-  laborCost          Int             @default(0)
-  partsCost          Int             @default(0)
-  discount           Int             @default(0)
-  additionalCost     Int             @default(0)
-  totalAmount        Int             @default(0)
-  paidAmount         Int             @default(0)
-  paymentStatus      PaymentStatus   @default(PENDING)
-  warrantyDays       Int             @default(90)
-  publicToken        String?         @unique @default(uuid())
-  internalNotes      String?
-  estimatedDate      DateTime?
-  startedAt          DateTime?
-  completedAt        DateTime?
-  deliveredAt        DateTime?
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
-  accessories        Json?           @default("[]")
-  deviceSerialNumber String?
-  unlockPattern      String?
-  originQuoteId      String?         @unique
-  approvedAt         DateTime?
-  lastContactAt      DateTime?       @default(now())
-  lostAt             DateTime?
-  rejectionReason          String?
-  portalDiagnosticVisibility Boolean     @default(false)
-  photos                    OSPhoto[]
-  payments           Payment[]
-  serviceItems       ServiceItem[]
-  client             Client          @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  originQuote        Quote?          @relation("QuoteToOS", fields: [originQuoteId], references: [id])
-  store              Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  technician         User?           @relation("TechnicianOrders", fields: [technicianId], references: [id], onDelete: SetNull)
-  statusHistory      StatusHistory[]
-  tasks              Task[]
-  warranties         Warranty[]
-  diagnosticResult  DiagnosticResult?
+  id                         String            @id @default(cuid())
+  storeId                    String
+  clientId                   String
+  technicianId               String?
+  osNumber                   Int
+  status                     OSStatus          @default(OPEN)
+  priority                   OSPriority        @default(NORMAL)
+  deviceBrand                String?
+  deviceModel                String?
+  deviceImei                 String?
+  deviceColor                String?
+  deviceStorage              String?
+  devicePassword             Boolean           @default(false)
+  deviceCondition            String?
+  reportedIssue              String?
+  diagnosis                  String?
+  solution                   String?
+  checklist                  Json?             @default("[]")
+  laborCost                  Int               @default(0)
+  partsCost                  Int               @default(0)
+  discount                   Int               @default(0)
+  additionalCost             Int               @default(0)
+  totalAmount                Int               @default(0)
+  paidAmount                 Int               @default(0)
+  paymentStatus              PaymentStatus     @default(PENDING)
+  warrantyDays               Int               @default(90)
+  publicToken                String?           @unique @default(uuid())
+  internalNotes              String?
+  estimatedDate              DateTime?
+  startedAt                  DateTime?
+  completedAt                DateTime?
+  deliveredAt                DateTime?
+  createdAt                  DateTime          @default(now())
+  updatedAt                  DateTime          @updatedAt
+  accessories                Json?             @default("[]")
+  deviceSerialNumber         String?
+  unlockPattern              String?
+  originQuoteId              String?           @unique
+  approvedAt                 DateTime?
+  lastContactAt              DateTime?         @default(now())
+  lostAt                     DateTime?
+  rejectionReason            String?
+  portalDiagnosticVisibility Boolean           @default(false)
+  photos                     OSPhoto[]
+  payments                   Payment[]
+  serviceItems               ServiceItem[]
+  client                     Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  originQuote                Quote?            @relation("QuoteToOS", fields: [originQuoteId], references: [id])
+  store                      Store             @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  technician                 User?             @relation("TechnicianOrders", fields: [technicianId], references: [id], onDelete: SetNull)
+  statusHistory              StatusHistory[]
+  tasks                      Task[]
+  warranties                 Warranty[]
+  diagnosticResult           DiagnosticResult?
+
   @@unique([storeId, osNumber])
   @@index([storeId])
   @@index([storeId, status])
@@ -710,18 +707,18 @@ model DeviceDemand {
 }
 
 model StockMovement {
-  id            String        @id @default(cuid())
-  storeId       String
-  productId     String
-  type          StockMoveType
-  quantity      Int
-  costPrice     Int?
-  referenceId   String?
-  reason        String?
-  operatorId    String
-  idempotencyKey String?     // Previne duplicação de entradas por retry/clique
-  createdAt     DateTime      @default(now())
-  product       Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  id             String        @id @default(cuid())
+  storeId        String
+  productId      String
+  type           StockMoveType
+  quantity       Int
+  costPrice      Int?
+  referenceId    String?
+  reason         String?
+  operatorId     String
+  idempotencyKey String? // Previne duplicação de entradas por retry/clique
+  createdAt      DateTime      @default(now())
+  product        Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([productId])
   @@index([storeId])
@@ -787,7 +784,7 @@ model TransactionCategory {
   storeId        String
   name           String
   type           TransactionType
-  classification  ExpenseClassification  @default(OTHER)
+  classification ExpenseClassification  @default(OTHER)
   isActive       Boolean                @default(true)
   createdAt      DateTime               @default(now())
   updatedAt      DateTime               @updatedAt
@@ -1200,7 +1197,7 @@ model ReportAlert {
 }
 
 model ScheduledReport {
-  id         String                 @id @default(cuid())
+  id         String                   @id @default(cuid())
   storeId    String
   userId     String
   name       String
@@ -1211,13 +1208,13 @@ model ScheduledReport {
   dayOfMonth Int?
   time       String
   recipients Json
-  isActive   Boolean                @default(true)
+  isActive   Boolean                  @default(true)
   lastRun    DateTime?
   nextRun    DateTime?
-  createdAt  DateTime               @default(now())
-  updatedAt  DateTime               @updatedAt
-  store      Store                 @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  user       User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime                 @default(now())
+  updatedAt  DateTime                 @updatedAt
+  store      Store                    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user       User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([storeId, userId])
 }
@@ -1849,19 +1846,6 @@ model NotificationLog {
   @@index([storeId, type, channel])
 }
 
-model TrialMessageConfig {
-  id        String   @id @default(cuid())
-  type      String   @unique // TRIAL_D3, TRIAL_D7, etc.
-  channel   String // WHATSAPP, EMAIL
-  subject   String?
-  body      String
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now()) @db.Timestamp(6)
-  updatedAt DateTime @updatedAt
-
-  @@index([type, channel])
-}
-
 // ============================================
 // COUPON & AFFILIATE MODELS
 // ============================================
@@ -1876,11 +1860,12 @@ enum CouponType {
 
 model Coupon {
   id             String     @id @default(cuid())
+  storeId        String
   code           String     @unique
   type           CouponType
   discountPct    Float? // ex: 20 = 20%
   discountDays   Int? // dias grátis adicionais
-  discountAmount Decimal?  @db.Decimal(10, 2) // valor em R$ de crédito
+  discountAmount Decimal?   @db.Decimal(10, 2) // valor em R$ de crédito
   maxUses        Int? // null = ilimitado
   usedCount      Int        @default(0)
   validFrom      DateTime   @default(now())
@@ -1888,12 +1873,14 @@ model Coupon {
   isActive       Boolean    @default(true)
   affiliateId    String?
   affiliate      Affiliate? @relation(fields: [affiliateId], references: [id], onDelete: SetNull)
+  store          Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
 
   @@index([code])
   @@index([affiliateId])
   @@index([isActive])
+  @@index([storeId])
 }
 
 enum AffiliateStatus {
@@ -1954,7 +1941,7 @@ model AffiliateCommission {
   affiliateId    String
   referralId     String
   referenceMonth DateTime
-  amount         Decimal                  @db.Decimal(10, 2)
+  amount         Decimal                   @db.Decimal(10, 2)
   status         AffiliateCommissionStatus @default(PENDING)
   paidAt         DateTime?
   pixTxId        String?

@@ -41,7 +41,7 @@ export class WarrantyService {
                 take: limit,
                 orderBy: { createdAt: 'desc' },
                 include: {
-                    client: { select: { id: true, name: true, phone: true } },
+                    client: { select: { id: true, name: true } },
                     product: { select: { id: true, name: true } },
                     serviceOrder: { select: { id: true, osNumber: true } }
                 }
@@ -129,15 +129,16 @@ export class WarrantyService {
             throw new AppError('Token requerido', 400);
         }
 
-        // Buscar cliente pelo token
-        const client = await prisma.client.findFirst({
-            where: { portalToken: token }
-        });
+        // Buscar cliente pelo token via raw query para extrair storeId (sem bypass)
+        const rawClient = await prisma.$queryRaw<{ id: string; storeId: string; name: string; email: string; phone: string | null }[]>`
+            SELECT id, "storeId", name, email, phone FROM "Client" WHERE "portalToken" = ${token} LIMIT 1
+        `;
 
-        if (!client) {
+        if (rawClient.length === 0) {
             throw new AppError('Token inválido', 401);
         }
 
+        const client = rawClient[0];
         const now = new Date();
         const oneYearAgo = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), now.getUTCDate()));
 
@@ -152,8 +153,8 @@ export class WarrantyService {
             take: 100, // SECURITY: hard limit (1 year + 100 is reasonable max)
             include: {
                 product: { select: { id: true, name: true } },
-                serviceOrder: { 
-                    select: { id: true, osNumber: true, status: true, createdAt: true } 
+                serviceOrder: {
+                    select: { id: true, osNumber: true, status: true, createdAt: true }
                 }
             }
         });

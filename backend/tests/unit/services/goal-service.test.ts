@@ -31,6 +31,7 @@ const mockPrisma = vi.hoisted(() => ({
     monthlySnapshot: {
         findMany: vi.fn(),
     },
+    $transaction: vi.fn(),
 }));
 
 vi.mock('../../../src/config/database.js', () => ({

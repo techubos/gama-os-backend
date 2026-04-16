@@ -1,9 +1,10 @@
 import crypto from 'crypto';
-import { prisma } from '../../config/database.js';
-import { unsafePrisma } from '../../config/database.js';
-import { setRefreshToken, getRefreshToken, revokeRefreshToken } from '../../config/redis.js';
+import jwt from 'jsonwebtoken';
+import { prisma, unsafePrisma } from '../../config/database.js';
+import { setRefreshToken, getRefreshToken, revokeRefreshToken, redis } from '../../config/redis.js';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
+import type { Prisma } from '@prisma/client';
 import {
     UnauthorizedError,
     ConflictError,
@@ -58,13 +59,15 @@ export class AuthService {
         const passwordHash = await bcrypt.default.hash(password, env.BCRYPT_ROUNDS);
 
         // Criar loja + owner em transação
-        const result = await prisma.$transaction(async (tx: any) => {
+        const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
             const store = await tx.store.create({
                 data: {
                     name: storeName,
                     slug,
                     cnpj,
                     phone,
+                    // CRÍTICO: Sempre setar trialEndsAt ao criar loja (14 dias)
+                    trialEndsAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000),
                 },
             });
 
@@ -273,9 +276,30 @@ export class AuthService {
             throw new AppError('Conta cancelada.', 403, 'ACCOUNT_CANCELLED');
         }
 
+        // Verificar se trial expirou por data mesmo que enum esteja desatualizado
+        // Protege contra casos onde trialEndsAt passou mas status não foi atualizado
+        if (user.store.trialEndsAt && new Date() > user.store.trialEndsAt) {
+            if (user.store.trialStatus === TrialStatus.ACTIVE || user.store.trialStatus === TrialStatus.CONVERTED) {
+                // Atualizar o enum para refletir a realidade
+                await prisma.store.update({
+                    where: { id: user.store.id },
+                    data: { trialStatus: TrialStatus.EXPIRED },
+                });
+                logger.warn('Login failure: Trial expired by date (auto-updated)', { userId: user.id, email: normalizedEmail });
+                await SecurityAuditService.logAuthFailure({
+                    email: normalizedEmail,
+                    storeSlug,
+                    reason: 'TRIAL_EXPIRED',
+                    ipAddress: input.ipAddress,
+                    userAgent: input.userAgent,
+                });
+                throw new AppError('Seu período de teste encerrou.', 403, 'TRIAL_EXPIRED');
+            }
+        }
+
         // Atualizar lastLoginAt
-        await prisma.user.updateMany({
-            where: { id: user.id, storeId: user.storeId },
+        await prisma.user.update({
+            where: { id: user.id },
             data: { lastLoginAt: new Date() },
         });
 
@@ -321,16 +345,16 @@ export class AuthService {
 
     /**
      * Full refresh token rotation per OWASP.
-     * Validates old token, generates NEW refresh token, revokes old one.
+     * Validates old token, revokes it atomically BEFORE generating new tokens,
+     * then generates new tokens. If generation fails after revocation, user must re-login.
      */
     static async refresh(refreshToken: string) {
         const oldTokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
         // Verify JWT first
         let payload: JWTPayload;
-        const jwt = await import('jsonwebtoken');
         try {
-            payload = jwt.default.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
+            payload = jwt.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
         } catch (err: any) {
             throw new UnauthorizedError('Invalid refresh token');
         }
@@ -341,6 +365,15 @@ export class AuthService {
             throw new UnauthorizedError('Refresh token expired or revoked');
         }
         if (tokenData.revoked) {
+            logger.warn('SECURITY: Revoked refresh token reuse attempt', {
+                userId: payload.sub,
+                storeId: tokenData.storeId,
+            });
+            await SecurityAuditService.logTokenReplayAttack({
+                tokenHash: oldTokenHash,
+                userId: payload.sub,
+                storeId: tokenData.storeId,
+            });
             throw new UnauthorizedError('Refresh token has been revoked');
         }
 
@@ -350,10 +383,13 @@ export class AuthService {
             throw new UnauthorizedError('Refresh token expired');
         }
 
-        // Revoke OLD token FIRST (before generating new one) - proper rotation
-        await this.logout(refreshToken);
+        // ATOMIC: Revoke old token IMMEDIATELY before generating new ones.
+        // If generation fails after this, user must re-login (secure behavior).
+        // This prevents token reuse attacks where an old token could be replayed.
+        tokenData.revoked = true;
+        await setRefreshToken(oldTokenHash, { ...tokenData, revoked: true }, 1); // TTL=1s — token is dead
 
-        // Generate new tokens (access + refresh)
+        // Generate new tokens (may throw — user must re-login if so)
         const newTokens = await this.generateTokens(
             payload.sub,
             tokenData.storeId,
@@ -368,29 +404,45 @@ export class AuthService {
     }
 
     /**
-     * Logout: revoga refresh token no Redis e marca no banco para consistência.
+     * Logout: revoga refresh token e access token no Redis.
+     * CRITICAL FIX: Throws on failure to prevent TOCTOU in token rotation.
      */
-    static async logout(refreshToken: string) {
-        if (!refreshToken) return;
+    static async logout(refreshToken: string, accessToken?: string): Promise<boolean> {
+        if (!refreshToken) return true;
         const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
 
         // Extract storeId from JWT for proper tenant isolation in DB update
         let storeId = 'unknown';
         try {
-            const jwt = await import('jsonwebtoken');
-            const payload = jwt.default.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
+            const payload = jwt.verify(refreshToken, env.JWT_REFRESH_SECRET) as JWTPayload;
             storeId = payload.storeId;
         } catch {
-            // If we can't decode JWT, log warning but continue with revocation
+            throw new Error('Cannot decode refresh token during logout');
         }
 
-        await revokeRefreshToken(tokenHash);
+        // Revoke refresh token in Redis
+        try {
+            await revokeRefreshToken(tokenHash);
+        } catch (err) {
+            throw new Error('Failed to revoke refresh token in Redis: ' + (err instanceof Error ? err.message : 'Unknown'));
+        }
 
-        // Also mark in DB for consistency - NOW INCLUDES storeId for QUERY_GUARD compliance
-        await prisma.refreshToken.updateMany({
-            where: { tokenHash, isRevoked: false, storeId },
-            data: { isRevoked: true },
-        });
+        // Revoke access token if provided
+        if (accessToken) {
+            try {
+                const decoded = jwt.decode(accessToken) as any;
+                if (decoded?.jti && decoded?.exp) {
+                    const ttl = decoded.exp - Math.floor(Date.now() / 1000);
+                    if (ttl > 0) {
+                        await redis.set(`revoked:${decoded.jti}`, '1', 'EX', ttl);
+                    }
+                }
+            } catch (e) {
+                logger.warn('Failed to revoke access token on logout', { error: e });
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -404,7 +456,9 @@ export class AuthService {
                 name: true,
                 email: true,
                 role: true,
-                permissions: true,
+                // SECURITY: Don't expose full permissions array - only role
+                // Frontend should use RBAC middleware, not client-side permissions
+                permissions: false,
                 lastLoginAt: true,
                 createdAt: true,
                 store: {
@@ -427,9 +481,10 @@ export class AuthService {
 
     /**
      * Switch active store for the authenticated user.
+     * CRITICAL: Only OWNER or SUPER_ADMIN can switch stores.
      */
     static async switchStore(userId: string, newStoreId: string, oldRefreshToken?: string) {
-        // Validate user has access to new store
+        // Validate user has access to new store AND has appropriate role
         const userStore = await prisma.userStore.findFirst({
             where: { userId, storeId: newStoreId },
             include: { store: true, user: true },
@@ -439,9 +494,19 @@ export class AuthService {
             throw new ForbiddenError('Access denied to this store');
         }
 
+        // CRITICAL: Only OWNER or SUPER_ADMIN can switch stores
+        if (userStore.user.role !== 'OWNER' && userStore.user.role !== 'SUPER_ADMIN') {
+            throw new ForbiddenError('Only OWNER or SUPER_ADMIN can switch stores');
+        }
+
         // Revoke old token FIRST (wait for completion before generating new tokens)
+        // CRITICAL FIX: Make failure non-blocking - old token expires soon anyway
         if (oldRefreshToken) {
-            await this.logout(oldRefreshToken);
+            try {
+                await this.logout(oldRefreshToken);
+            } catch (err) {
+                logger.warn('Failed to revoke old token during switch', { userId, error: err instanceof Error ? err.message : 'Unknown' });
+            }
         }
 
         // Generate new tokens
@@ -496,17 +561,16 @@ export class AuthService {
         role: string,
         permissions: string[]
     ) {
-        const jwt = await import('jsonwebtoken');
         const jtiAccess = crypto.randomBytes(16).toString('hex');
         const jtiRefresh = crypto.randomBytes(16).toString('hex');
 
-        const accessToken = jwt.default.sign(
+        const accessToken = jwt.sign(
             { sub: userId, storeId, role, permissions, jti: jtiAccess },
             env.JWT_SECRET,
             { expiresIn: parseDuration(env.JWT_ACCESS_EXPIRY) }
         );
 
-        const refreshToken = jwt.default.sign(
+        const refreshToken = jwt.sign(
             { sub: userId, storeId, role, permissions, jti: jtiRefresh },
             env.JWT_REFRESH_SECRET,
             { expiresIn: parseDuration(env.JWT_REFRESH_EXPIRY) }

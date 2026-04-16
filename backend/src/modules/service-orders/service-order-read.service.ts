@@ -82,8 +82,8 @@ export class ServiceOrderReadService {
                     select: {
                         id: true,
                         name: true,
-                        cpfCnpj: true,
                         phone: true
+                        // SECURITY: cpfCnpj removed from public endpoint
                     }
                 },
                 photos: {
@@ -161,11 +161,11 @@ export class ServiceOrderReadService {
 
     /**
      * Busca OS por token de portal (cliente acessa área logada do portal).
-     * Valida que o token pertence ao cliente e retorna dados limitados.
+     * Valida que o token pertence ao cliente E à loja correta (storeId).
      */
-    static async getByPortalToken(osId: string | undefined, token: string) {
+    static async getByPortalToken(osId: string | undefined, token: string, storeId: string) {
         const client = await prisma.client.findFirst({
-            where: { portalToken: token, deletedAt: null }
+            where: { portalToken: token, storeId, deletedAt: null }
         });
 
         if (!client) {

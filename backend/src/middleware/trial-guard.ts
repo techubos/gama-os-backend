@@ -17,12 +17,27 @@ const ALLOWED_PATHS = [
   '/planos',               // Plans page
   '/api/webhooks/',        // Webhooks
   '/health',               // Health check (after /api prefix strip)
+  '/api/health',           // Health check with /api prefix
   '/system/health',         // System health check
   '/system/metrics',       // Metrics
 ];
 
-function isAllowedPath(path: string): boolean {
-  return ALLOWED_PATHS.some((allowed) => path.startsWith(allowed));
+function isAllowedPath(req: Request): boolean {
+  const pathOnly = (req.path || '').split('?')[0];
+  const fullPath = ((req.baseUrl || '') + pathOnly).split('?')[0];
+
+  return ALLOWED_PATHS.some((allowed) => {
+    // Paths registered at /api/* or /system/* level
+    if (allowed.startsWith('/api/') || allowed.startsWith('/system/')) {
+      // Check full path (baseUrl+path) — handles nested mounts like /api/system/*
+      if (fullPath.startsWith(allowed)) return true;
+      // Also check pathOnly suffix when baseUrl was stripped (e.g. /system/health in fullPath /api/system/health)
+      if (pathOnly.startsWith(allowed)) return true;
+    }
+    // Plain paths like /health, /onboarding — check path without baseUrl
+    if (pathOnly.startsWith(allowed)) return true;
+    return false;
+  });
 }
 
 export async function trialGuard(
@@ -31,7 +46,7 @@ export async function trialGuard(
   next: NextFunction
 ): Promise<void> {
   // Skip allowed paths FIRST - these don't require authentication
-  if (isAllowedPath(req.path)) {
+  if (isAllowedPath(req)) {
     return next();
   }
 
@@ -71,6 +86,23 @@ export async function trialGuard(
     const now = new Date();
     const isExpiredByDate = store.trialEndsAt && store.trialEndsAt < now;
 
+    // CRÍTICO FIX: Sync enum com data real — se trialEndsAt passou mas enum não foi atualizado, expirar
+    // Inclui PENDING (email não confirmado + trial expirou), ACTIVE e CONVERTED
+    if (isExpiredByDate && (store.trialStatus === TrialStatus.PENDING || store.trialStatus === TrialStatus.ACTIVE || store.trialStatus === TrialStatus.CONVERTED)) {
+      await prisma.store.update({
+        where: { id: authReq.storeId },
+        data: { trialStatus: TrialStatus.EXPIRED },
+      }).catch(() => {});
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'TRIAL_EXPIRED',
+          message: 'Seu período de teste encerrou.',
+        },
+      });
+      return;
+    }
+
     switch (store.trialStatus) {
       case TrialStatus.PENDING:
         res.status(403).json({
@@ -96,23 +128,6 @@ export async function trialGuard(
         return;
 
       case TrialStatus.ACTIVE:
-        // Se ACTIVE mas a data já passou, expirar agora
-        if (isExpiredByDate) {
-          // Atualiza no banco (fire-and-forget, não bloqueia resposta)
-          prisma.store.update({
-            where: { id: authReq.storeId },
-            data: { trialStatus: TrialStatus.EXPIRED },
-          }).catch(() => {});
-
-          res.status(403).json({
-            success: false,
-            error: {
-              code: 'TRIAL_EXPIRED',
-              message: 'Seu período de teste encerrou.',
-            },
-          });
-          return;
-        }
         return next();
 
       case TrialStatus.CONVERTED:

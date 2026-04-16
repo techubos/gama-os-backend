@@ -62,7 +62,7 @@ const corsOptions: cors.CorsOptions = {
     origin: (origin, callback) => {
         // Enforce logging for the auditoria maxima
         logger.debug(`CORS Request from origin: ${origin}`);
-        if (!origin || env.CORS_ORIGINS.includes(origin) || env.NODE_ENV === 'development') {
+        if (!origin || env.CORS_ORIGINS.includes(origin)) {
             callback(null, true);
         } else {
             logger.warn(`CORS Blocked for origin: ${origin}`);

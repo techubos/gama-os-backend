@@ -1,14 +1,5 @@
 import { logger } from '../../config/logger.js';
 import { AppError } from '../../utils/errors.js';
-import { validate as uuidValidate, version as uuidVersion } from 'uuid';
-
-/**
- * Validates that a string is a UUID v4 (cryptographically random).
- * Portal tokens MUST be cryptographically random UUIDs to prevent guessing.
- */
-function isValidUUIDv4(token: string): boolean {
-    return uuidValidate(token) && uuidVersion(token) === 4;
-}
 
 /**
  * Complete list of tenant-protected models.
@@ -47,13 +38,18 @@ const PROTECTED_MODELS = [
 
     // Growth & Billing
     'TrialLead', 'Subscription', 'AsaasPayment',
-    'Coupon', 'Affiliate', 'AffiliateReferral', 'AffiliateCommission',
+    'AffiliateReferral', // Has storeId - tenant isolated via relation
+    // Affiliate and AffiliateCommission are GLOBAL (no storeId) - managed by platform admin
+    // Affiliate: affiliate program configuration (no storeId)
+    // AffiliateCommission: commission records (accessed via AffiliateReferral which has storeId)
+    // Coupon is globally unique (code @unique) - NOT tenant-isolated
+    // Coupon codes are shared across all stores for global promotion validity
 
     // Security & Audit
-    'AuditLog', 'SecurityEvent', 'NotificationLog', 'TrialMessageConfig',
+    'AuditLog', 'SecurityEvent', 'NotificationLog',
 
     // Session Management
-    'RefreshToken', 'PasswordResetToken',
+    'PasswordResetToken',
 
     // Store (root entity — special handling in guard)
     'Store',
@@ -71,32 +67,50 @@ export const tenantGuard = {
                     ];
 
                     if (needsStoreId.includes(operation)) {
-                        // PASS 1: Portal token lookup — UUID v4 validation required
-                        const portalToken = args?.where?.portalToken;
-                        const isPortalTokenLookup = model === 'Client' && (
-                            operation === 'findFirst' || operation === 'findUnique'
-                        ) && portalToken && isValidUUIDv4(portalToken);
-
-                        // PASS 2: Store lookup by ID or slug (registration flow)
+                        // PASS 1: Store lookup by ID or slug (registration flow)
                         const isStoreLookupByIdOrSlug = model === 'Store' && (
                             operation === 'findUnique' || operation === 'findFirst'
                         ) && (args?.where?.id || args?.where?.slug);
 
-                        // PASS 3: Store.create for trial registration (root entity)
+                        // PASS 2: Store.create for trial registration (root entity)
                         const isStoreCreate = model === 'Store' && operation === 'create';
 
+                        // PASS 2b: User email lookup during trial registration (no storeId exists yet)
+                        const isUserEmailLookup = model === 'User' && (
+                            operation === 'findMany' || operation === 'findFirst'
+                        ) && args?.where?.email && Object.keys(args.where).length === 1;
+
+                        // PASS 2c: TrialLead confirmation token lookup (email confirmation flow)
+                        const isTrialLeadConfirmLookup = model === 'TrialLead' && (
+                            operation === 'findFirst' || operation === 'findUnique'
+                        ) && args?.where?.confirmationToken && Object.keys(args.where).length === 1;
+
+                        // PASS 2d: Store.update by ID (trial confirmation flow - user has token from email)
+                        const isStoreUpdateById = model === 'Store' && operation === 'update'
+                            && args?.where?.id && Object.keys(args.where).length === 1;
+
+                        // PASS 2e: TrialLead.updateMany by id+confirmationToken (email confirmation flow)
+                        const isTrialLeadUpdateByToken = model === 'TrialLead' && operation === 'updateMany'
+                            && args?.where?.confirmationToken && args?.where?.id;
+
                         // Log exceptions for audit trail
-                        if (isPortalTokenLookup) {
-                            logger.warn('TENANT_BYPASS: PortalToken lookup on Client', { model, operation });
-                        }
                         if (isStoreLookupByIdOrSlug) {
                             logger.warn('TENANT_BYPASS: Store lookup by ID or slug', { model, operation });
                         }
                         if (isStoreCreate) {
                             logger.warn('TENANT_BYPASS: Store.create for trial registration', { model, operation });
                         }
+                        if (isTrialLeadConfirmLookup) {
+                            logger.warn('TENANT_BYPASS: TrialLead confirmation token lookup', { model, operation });
+                        }
+                        if (isStoreUpdateById) {
+                            logger.warn('TENANT_BYPASS: Store.update by ID (trial confirmation)', { model, operation });
+                        }
+                        if (isTrialLeadUpdateByToken) {
+                            logger.warn('TENANT_BYPASS: TrialLead.updateMany by confirmationToken', { model, operation });
+                        }
 
-                        // PASS 4: Comprehensive storeId detection
+                        // PASS 3: Comprehensive storeId detection
                         const hasStoreId =
                             args?.where?.storeId ||
                             args?.data?.storeId ||
@@ -104,11 +118,11 @@ export const tenantGuard = {
                             args?.where?.AND?.some((c: any) => c.storeId) ||
                             (Array.isArray(args?.data) ? args.data.some((d: any) => d.storeId) : false) ||
                             // Compound unique keys and nested objects
-                            (args?.where && Object.values(args.where).some(
+                            (args?.where && Object.values(args.where).filter(Boolean).some(
                                 (v: any) => v && typeof v === 'object' && !Array.isArray(v) && v.storeId
                             ));
 
-                        if (!hasStoreId && !isPortalTokenLookup && !isStoreLookupByIdOrSlug && !isStoreCreate) {
+                        if (!hasStoreId && !isStoreLookupByIdOrSlug && !isStoreCreate && !isUserEmailLookup && !isTrialLeadConfirmLookup && !isStoreUpdateById && !isTrialLeadUpdateByToken) {
                             logger.error(`TENANT_GUARD: Missing storeId in ${model}.${operation}`, {
                                 operation,
                                 model,

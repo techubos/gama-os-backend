@@ -119,6 +119,7 @@ export const authenticate = async (
         // Check local cache first (fast path, always available)
         const localExpiry = localRevokedTokens.get(payload.jti);
         if (localExpiry && Date.now() < localExpiry) {
+            logger.warn('SECURITY: Revoked access token use attempt', { jti: payload.jti, userId: payload.sub });
             throw new UnauthorizedError('Token has been revoked');
         }
 
@@ -128,6 +129,7 @@ export const authenticate = async (
             if (isRevoked) {
                 // Update local cache for future requests when Redis is down
                 localRevokedTokens.set(payload.jti, Date.now() + LOCAL_CACHE_TTL_MS);
+                logger.warn('SECURITY: Revoked access token use attempt', { jti: payload.jti, userId: payload.sub });
                 throw new UnauthorizedError('Token has been revoked');
             }
         } catch (redisError) {

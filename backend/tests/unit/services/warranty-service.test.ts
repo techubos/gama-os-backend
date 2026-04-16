@@ -13,6 +13,7 @@ const mockPrisma = vi.hoisted(() => ({
     client: {
         findFirst: vi.fn(),
     },
+    $transaction: vi.fn(),
 }));
 
 vi.mock('../../../src/config/database.js', () => ({

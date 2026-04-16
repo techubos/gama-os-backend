@@ -197,7 +197,9 @@ export const authLimiter = rateLimit({
     ...commonConfig,
     windowMs: ONE_MINUTE_MS,
     max: 10,
-    store: createStore('rl:auth:'),
+    // CRITICAL FIX: Use fail-closed store for auth routes
+    // If Redis is down, block all auth requests instead of allowing unlimited attempts
+    store: createFailingClosedStore('rl:auth:'),
     // keyGenerator composto: IP + identifier para prevenir ataques distribuídos
     keyGenerator: (req) => {
         const ip = req.ip || 'unknown-ip';
@@ -272,11 +274,12 @@ export const adminLimiter = rateLimit({
 });
 
 // 5. REFRESH TOKEN — limite para evitar abuse (60/min per IP)
+// CRÍTICO FIX: fail-closed — se Redis cair, BLOQUEIA refresh (não permite abuse)
 export const refreshLimiter = rateLimit({
     ...commonConfig,
     windowMs: ONE_MINUTE_MS,
     max: 60,
-    store: createStore('rl:refresh:'),
+    store: createFailingClosedStore('rl:refresh:'),
     keyGenerator: (req) => req.ip || 'unknown-ip',
     message: {
         success: false,

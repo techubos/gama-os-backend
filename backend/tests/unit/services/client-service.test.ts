@@ -12,6 +12,7 @@ const mockPrisma = vi.hoisted(() => ({
         update: vi.fn(),
         delete: vi.fn(),
     },
+    $transaction: vi.fn(),
 }));
 
 const mockCacheService = vi.hoisted(() => ({

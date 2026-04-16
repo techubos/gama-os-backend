@@ -74,7 +74,7 @@ describe('Finance Schemas', () => {
         status: 'PENDING' as const,
         description: 'Recebimento de OS',
         amount: 10000, // em centavos
-        dueDate: '2026-04-01T00:00:00.000Z',
+        dueDate: '2026-04-01',
       };
 
       const result = createFinancialTransactionSchema.safeParse(validData);
@@ -88,7 +88,7 @@ describe('Finance Schemas', () => {
         status: 'PENDING' as const,
         description: 'Test',
         amount: -100, // negativo não permitido
-        dueDate: '2026-04-01T00:00:00.000Z',
+        dueDate: '2026-04-01',
       };
 
       const result = createFinancialTransactionSchema.safeParse(invalidData);
@@ -100,7 +100,7 @@ describe('Finance Schemas', () => {
         type: 'INVALID' as any,
         description: 'Test',
         amount: 100,
-        dueDate: '2026-04-01T00:00:00.000Z',
+        dueDate: '2026-04-01',
       };
 
       const result = createFinancialTransactionSchema.safeParse(invalidData);
@@ -115,7 +115,7 @@ describe('Finance Schemas', () => {
         status: 'PENDING' as const,
         description: 'Recebimento',
         amount: 5000,
-        dueDate: '2026-04-01T00:00:00.000Z',
+        dueDate: '2026-04-01',
       };
 
       const result = createFinancialTransactionSchema.safeParse(validData);

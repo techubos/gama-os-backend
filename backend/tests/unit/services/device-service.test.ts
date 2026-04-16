@@ -11,6 +11,20 @@ const mockPrisma = vi.hoisted(() => ({
         findMany: vi.fn(),
         count: vi.fn(),
     },
+    $transaction: vi.fn(),
+}));
+
+vi.mock('/../../../src/config/database.js', () => ({
+    prisma: mockPrisma,
+}));
+
+import { DeviceService }
+        create: vi.fn(),
+        update: vi.fn(),
+        findFirst: vi.fn(),
+        findMany: vi.fn(),
+        count: vi.fn(),
+    },
 }));
 
 vi.mock('../../../src/config/database.js', () => ({

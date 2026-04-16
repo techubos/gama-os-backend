@@ -7,8 +7,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { redis } from '../../src/config/redis.js';
-import { env } from '../../src/config/env.js';
 import { AuthService } from '../../src/modules/auth/auth.service.js';
+import crypto from 'crypto';
 
 const db = new PrismaClient();
 
@@ -18,8 +18,6 @@ describe('AuthService.refresh Integration Tests', () => {
 
     let testUser: any;
     let testStore: any;
-    let validRefreshToken: string;
-    let expiredRefreshToken: string;
 
     beforeAll(async () => {
         // Get test user and store from database
@@ -35,10 +33,6 @@ describe('AuthService.refresh Integration Tests', () => {
     });
 
     afterAll(async () => {
-        // Clean up test tokens
-        await db.refreshToken.deleteMany({
-            where: { userId: TEST_USER_ID, storeId: TEST_STORE_ID }
-        }).catch(() => {});
         await db.$disconnect();
     });
 
@@ -56,9 +50,8 @@ describe('AuthService.refresh Integration Tests', () => {
         // Now try to refresh
         const refreshResult = await AuthService.refresh(refreshToken);
 
-        expect(refreshResult.tokens.accessToken).toBeDefined();
-        expect(refreshResult.tokens.refreshToken).toBeDefined();
-        expect(refreshResult.user.id).toBe(TEST_USER_ID);
+        expect(refreshResult.accessToken).toBeDefined();
+        expect(refreshResult.refreshToken).toBeDefined();
     });
 
     it('should reject invalid refresh token', async () => {
@@ -77,16 +70,9 @@ describe('AuthService.refresh Integration Tests', () => {
 
         const refreshToken = loginResult.tokens.refreshToken;
 
-        // Manually revoke the token in database
-        const tokenHash = require('crypto')
-            .createHash('sha256')
-            .update(refreshToken)
-            .digest('hex');
-
-        await db.refreshToken.updateMany({
-            where: { tokenHash, userId: TEST_USER_ID },
-            data: { isRevoked: true }
-        });
+        // Manually delete the refresh token from Redis (simulating revocation)
+        const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+        await redis.del(`refresh:${tokenHash}`);
 
         // Try to use revoked token
         await expect(

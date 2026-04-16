@@ -13,11 +13,12 @@ import { generateCsrfTokenMiddleware, clearCsrfCookie } from '../../middleware/c
 import { AppError } from '../../utils/errors.js';
 
 const getCookieSameSite = (): 'strict' | 'lax' | 'none' => {
-    // 'lax' é NECESSÁRIO para cross-origin requests (frontend:3000 -> api:3001)
-    // 'strict' bloqueia TODOS requests cross-origin, quebrando a aplicação
-    // A mitigação de CSRF é feita pelo middleware validateCsrfToken em métodos mutativos
-    // Cookies de auth são httpOnly + Secure + CSRF token双重 proteção
-    return 'lax';
+    // PRODUÇÃO: Retornar 'strict' para máxima proteção CSRF.
+    // PROXY: Se frontend e API estão atrás do mesmo proxy (mesmo hostname), 'strict' funciona.
+    // Se não houver proxy, considera-se same-site (ports são same-origin em muitos casos).
+    // A mitigação de CSRF é feita pelo middleware validateCsrfToken em métodos mutativos.
+    // Cookies de auth são httpOnly + Secure + CSRF token双重 proteção.
+    return 'strict';
 };
 
 const getCookieSecureFlag = (): boolean => {
@@ -150,6 +151,15 @@ export class AuthController {
 
             const result = await AuthService.refresh(refreshToken);
 
+            // New refresh token cookie (critical for proper rotation)
+            res.cookie('refreshToken', result.refreshToken, {
+                httpOnly: true,
+                secure: getCookieSecureFlag(),
+                sameSite: getCookieSameSite(),
+                path: '/',
+                maxAge: 7 * 24 * 60 * 60 * 1000, // 7d
+            });
+
             res.json({
                 success: true,
                 items: { accessToken: result.accessToken },
@@ -166,8 +176,9 @@ export class AuthController {
     static async logout(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
             const refreshToken = req.cookies.refreshToken;
+            const accessToken = req.headers.authorization?.split(' ')[1];
             if (refreshToken) {
-                await AuthService.logout(refreshToken);
+                await AuthService.logout(refreshToken, accessToken);
             }
 
             res.clearCookie('refreshToken', { path: '/' });
@@ -259,7 +270,7 @@ export class AuthController {
             res.cookie('csrf_token', csrfToken, {
                 httpOnly: false, // JS precisa ler para enviar no header
                 secure: getCookieSecureFlag(),
-                sameSite: 'strict', // strict para máxima proteção CSRF no login
+                sameSite: getCookieSameSite(), // consistente com outros cookies
                 maxAge: 24 * 60 * 60 * 1000, // 24h
                 path: '/',
             });
@@ -282,7 +293,7 @@ export class AuthController {
     static async getMyData(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
             const authReq = req as AuthenticatedRequest;
-            const data = await LGPDService.exportUserData(authReq.user.sub);
+            const data = await LGPDService.exportUserData(authReq.user.sub, authReq.storeId);
             res.json({ success: true, items: data });
         } catch (error) {
             next(error);
@@ -303,9 +314,9 @@ export class AuthController {
                 throw new AppError('Senha obrigatória para deletar conta', 400, 'PASSWORD_REQUIRED');
             }
 
-            // Fetch user to verify password
-            const user = await prisma.user.findUnique({
-                where: { id: authReq.user.sub },
+            // Fetch user to verify password - QUERY_GUARD: use findFirst with storeId
+            const user = await prisma.user.findFirst({
+                where: { id: authReq.user.sub, storeId: authReq.storeId },
                 select: { passwordHash: true },
             });
 

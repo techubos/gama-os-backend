@@ -11,6 +11,7 @@ const mockPrisma = vi.hoisted(() => ({
     cardMachine: {
         findMany: vi.fn(),
     },
+    $transaction: vi.fn(),
 }));
 
 vi.mock('../../../src/config/database.js', () => ({

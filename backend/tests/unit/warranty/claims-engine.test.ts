@@ -19,6 +19,7 @@ const mockTx = vi.hoisted(() => ({
         create: vi.fn(),
     },
     $transaction: vi.fn(),
+    $executeRaw: vi.fn(),
 }));
 
 vi.mock('../../../src/config/database.js', () => ({
@@ -79,6 +80,8 @@ describe('ClaimsEngine', () => {
             mockTx.financialTransaction.create.mockResolvedValue({});
 
             mockTx.$transaction.mockImplementation(async (callback) => {
+                // $executeRaw precisa resolver para que o código possa continuar
+                mockTx.$executeRaw.mockResolvedValue([]);
                 return callback(mockTx);
             });
 
@@ -120,6 +123,8 @@ describe('ClaimsEngine', () => {
             mockTx.financialTransaction.create.mockResolvedValue({});
 
             mockTx.$transaction.mockImplementation(async (callback) => {
+                // $executeRaw precisa resolver para que o código possa continuar
+                mockTx.$executeRaw.mockResolvedValue([]);
                 return callback(mockTx);
             });
 
@@ -165,6 +170,8 @@ describe('ClaimsEngine', () => {
             mockTx.financialTransaction.create.mockResolvedValue({});
 
             mockTx.$transaction.mockImplementation(async (callback) => {
+                // $executeRaw precisa resolver para que o código possa continuar
+                mockTx.$executeRaw.mockResolvedValue([]);
                 return callback(mockTx);
             });
 
@@ -197,6 +204,8 @@ describe('ClaimsEngine', () => {
             mockTx.warranty.update.mockResolvedValue({});
 
             mockTx.$transaction.mockImplementation(async (callback) => {
+                // $executeRaw precisa resolver para que o código possa continuar
+                mockTx.$executeRaw.mockResolvedValue([]);
                 return callback(mockTx);
             });
 

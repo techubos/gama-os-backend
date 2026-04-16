@@ -14,6 +14,7 @@ const mockPrisma = vi.hoisted(() => ({
     user: {
         findMany: vi.fn(),
     },
+    $transaction: vi.fn(),
 }));
 
 const mockCacheService = vi.hoisted(() => ({
